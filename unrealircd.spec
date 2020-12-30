@@ -25,6 +25,7 @@ Patch1:         unrealircd-5.0.7-destdir.patch
 Patch2:         unrealircd-5.0.7-exit-code.patch
 BuildRequires:  gnupg2
 BuildRequires:  gcc
+BuildRequires:  make
 BuildRequires:  %{_bindir}/openssl
 %if 0%{?fedora} || 0%{?rhel} > 7
 BuildRequires:  openssl-devel
