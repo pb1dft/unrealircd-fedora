@@ -3,8 +3,8 @@
 
 Summary:        Open Source IRC server
 Name:           unrealircd
-Version:        5.0.7
-Release:        2%{?dist}
+Version:        5.0.8
+Release:        1%{?dist}
 # UnrealIRCd itself is GPLv2 but uses other source codes, breakdown:
 # BSD: include/mempool.h and src/mempool.c
 # ISC: src/openssl_hostname_validation.c
@@ -19,10 +19,6 @@ Source4:        unrealircd.tmpfilesd
 Source10:       unrealircdctl
 # Apply Fedora system-wide crypto policy
 Patch0:         unrealircd-5.0.7-crypto-policy.patch
-# Add $(DESTDIR) support for 'make install'
-Patch1:         unrealircd-5.0.7-destdir.patch
-# Exit with a successful return code upon receipt of SIGTERM
-Patch2:         unrealircd-5.0.7-exit-code.patch
 BuildRequires:  gnupg2
 BuildRequires:  gcc
 BuildRequires:  make
@@ -59,8 +55,6 @@ flood and anti-spam systems, swear filtering and module support.
 %patch0 -p1 -b .crypto-policy
 touch -c -r doc/conf/examples/example.conf{.crypto-policy,}
 %endif
-%patch1 -p1 -b .destdir
-%patch2 -p1 -b .exit-code
 
 %build
 %if 0%{?rhel} == 7
@@ -181,6 +175,9 @@ fi
 %dir %attr(0755,%{name},%{name}) %{_rundir}/%{name}/
 
 %changelog
+* Fri Jan 08 2021 Robert Scheck <robert@fedoraproject.org> 5.0.8-1
+- Upgrade to 5.0.8 (#1911652)
+
 * Sat Nov 07 2020 Robert Scheck <robert@fedoraproject.org> 5.0.7-2
 - Remove build-time path from rpath (#1891370 #c1)
 - Apply Fedora system-wide crypto policy (#1891370 #c1)
