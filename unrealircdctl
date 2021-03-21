@@ -118,8 +118,12 @@ elif [ "$1" = "spki" -o "$1" = "spkifp" ] ; then
 	echo "You normally add this password on the other side of the link as:"
 	echo "password \"$HASH\" { spkifp; };"
 	echo ""
-elif [ "$1" = "hot-patch" -o "$1" = "cold-patch" ] ; then
-	echo "ERROR: UnrealIRCd was installed as RPM package, thus internal patch functionality is unavailable!"
+elif [ "$1" = "hot-patch" -o "$1" = "cold-patch" -o "$1" = "upgrade" ] ; then
+	METHOD="patch"
+	if [ "$1" = "upgrade" ] ; then
+		METHOD="upgrade"
+	fi
+	echo "ERROR: UnrealIRCd was installed as RPM package, thus internal $METHOD functionality is unavailable!"
 	DNF="yum"
 	if [ -x /usr/bin/dnf ] ; then
 		DNF="dnf"
@@ -137,14 +141,16 @@ else
 	echo "unrealircdctl start         Start the IRC Server"
 	echo "unrealircdctl stop          Stop (kill) the IRC Server"
 	echo "unrealircdctl rehash        Reload the configuration file"
-	echo "unrealircdctl reloadtls     Reload the SSL/TLS certificate and settings"
+	echo "unrealircdctl reloadtls     Reload the SSL/TLS certificates"
 	echo "unrealircdctl restart       Restart the IRC Server (stop+start)"
+	echo "unrealircdctl upgrade       Upgrade UnrealIRCd to the latest version"
+	echo "unrealircdctl upgrade-conf  Upgrade the configuration file from UnrealIRCd"
+	echo "                            3.2.x/4.x to 5.x format"
 	echo "unrealircdctl mkpasswd      Hash a password"
 	echo "unrealircdctl version       Display the UnrealIRCd version"
 	echo "unrealircdctl croncheck     For use in crontab: this checks if the server"
 	echo "                            is running. If not, the server is started."
+	echo "unrealircdctl genlinkblock  Generate link { } block for the other side."
 	echo "unrealircdctl gencloak      Display 3 random cloak keys"
 	echo "unrealircdctl spkifp        Display SPKI Fingerprint"
-	echo "unrealircdctl upgrade-conf  Upgrade the configuration file from UnrealIRCd"
-	echo "                            3.2.x/4.x to 5.x format"
 fi

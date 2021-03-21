@@ -3,8 +3,8 @@
 
 Summary:        Open Source IRC server
 Name:           unrealircd
-Version:        5.0.8
-Release:        3%{?dist}
+Version:        5.0.9
+Release:        1%{?dist}
 # UnrealIRCd itself is GPLv2 but uses other source codes, breakdown:
 # BSD: include/mempool.h and src/mempool.c
 # ISC: src/openssl_hostname_validation.c
@@ -104,6 +104,9 @@ rm -rf $RPM_BUILD_ROOT%{_sysconfdir}/%{name}/examples/
 # Remove module repository configuration (for module manager)
 rm -f $RPM_BUILD_ROOT%{_sysconfdir}/%{name}/modules.sources.list
 
+# Remove upgrade script intended only for source code users
+rm -f $RPM_BUILD_ROOT%{_bindir}/unrealircd-upgrade-script
+
 # Move tls directory and symlink it
 mkdir -p $RPM_BUILD_ROOT%{_sysconfdir}/pki/
 mv -f $RPM_BUILD_ROOT%{_sysconfdir}/{%{name}/tls,pki/%{name}}/
@@ -175,6 +178,9 @@ fi
 %dir %attr(0755,%{name},%{name}) %{_rundir}/%{name}/
 
 %changelog
+* Sun Mar 21 2021 Robert Scheck <robert@fedoraproject.org> 5.0.9-1
+- Upgrade to 5.0.9 (#1938404)
+
 * Tue Mar 02 2021 Zbigniew Jędrzejewski-Szmek <zbyszek@in.waw.pl> - 5.0.8-3
 - Rebuilt for updated systemd-rpm-macros
   See https://pagure.io/fesco/issue/2583.
