@@ -3,7 +3,7 @@
 
 Summary:        Open Source IRC server
 Name:           unrealircd
-Version:        5.0.9.1
+Version:        5.2.0
 Release:        1%{?dist}
 # UnrealIRCd itself is GPLv2 but uses other source codes, breakdown:
 # BSD: include/mempool.h and src/mempool.c
@@ -30,6 +30,7 @@ BuildRequires:  openssl11-devel
 %endif
 BuildRequires:  pcre2-devel >= 10.00
 BuildRequires:  libargon2-devel >= 20161029
+BuildRequires:  libsodium-devel >= 1.0.16
 BuildRequires:  c-ares-devel >= 1.6.0
 BuildRequires:  libcurl-devel
 %if 0%{?fedora} || (0%{?rhel} && 0%{?rhel} > 7)
@@ -63,9 +64,6 @@ sed \
   -e 's|\(CRYPTOLIB="-lssl -lcrypto\).*|\1 -L%{_libdir}/openssl11"\nCFLAGS="$CFLAGS -I%{_includedir}/openssl11"|' \
   -i configure
 %endif
-
-# Remove pseudo check for ABI compatibility
-sed -e '/do_version_check();/d' -i src/ircd.c
 
 # Mention unrealircdctl compatibility shim rather script
 for file in src/{conf,misc,modulemanager,modules,tls}.c doc/conf/examples/*.conf; do
@@ -178,6 +176,9 @@ fi
 %dir %attr(0755,%{name},%{name}) %{_rundir}/%{name}/
 
 %changelog
+* Tue Jun 15 2021 Robert Scheck <robert@fedoraproject.org> 5.2.0-1
+- Upgrade to 5.2.0 (#1967860)
+
 * Fri Mar 26 2021 Robert Scheck <robert@fedoraproject.org> 5.0.9.1-1
 - Upgrade to 5.0.9.1 (#1943492)
 
