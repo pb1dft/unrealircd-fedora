@@ -3,7 +3,7 @@
 
 Summary:        Open Source IRC server
 Name:           unrealircd
-Version:        5.2.1
+Version:        5.2.1.1
 Release:        1%{?dist}
 # UnrealIRCd itself is GPLv2 but uses other source codes, breakdown:
 # BSD: include/mempool.h and src/mempool.c
@@ -176,6 +176,9 @@ fi
 %dir %attr(0755,%{name},%{name}) %{_rundir}/%{name}/
 
 %changelog
+* Sat Jul 10 2021 Robert Scheck <robert@fedoraproject.org> 5.2.1.1-1
+- Upgrade to 5.2.1.1 (#1978927 #c2)
+
 * Fri Jul 09 2021 Robert Scheck <robert@fedoraproject.org> 5.2.1-1
 - Upgrade to 5.2.1 (#1978927)
 
