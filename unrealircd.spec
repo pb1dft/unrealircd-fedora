@@ -4,7 +4,7 @@
 Summary:        Open Source IRC server
 Name:           unrealircd
 Version:        5.2.1.1
-Release:        2%{?dist}
+Release:        3%{?dist}
 # UnrealIRCd itself is GPLv2 but uses other source codes, breakdown:
 # BSD: include/mempool.h and src/mempool.c
 # ISC: src/openssl_hostname_validation.c
@@ -176,6 +176,9 @@ fi
 %dir %attr(0755,%{name},%{name}) %{_rundir}/%{name}/
 
 %changelog
+* Tue Sep 14 2021 Sahana Prasad <sahana@redhat.com> - 5.2.1.1-3
+- Rebuilt with OpenSSL 3.0.0
+
 * Fri Jul 23 2021 Fedora Release Engineering <releng@fedoraproject.org> - 5.2.1.1-2
 - Rebuilt for https://fedoraproject.org/wiki/Fedora_35_Mass_Rebuild
 
