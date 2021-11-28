@@ -38,6 +38,7 @@ BuildRequires:  systemd-rpm-macros
 %else
 BuildRequires:  systemd
 %endif
+%{?systemd_requires}
 Requires(pre):  shadow-utils
 Requires(post): %{_bindir}/openssl
 
@@ -73,6 +74,10 @@ done
 
 %configure \
   --enable-ssl \
+  --with-system-pcre2 \
+  --with-system-argon2 \
+  --with-system-sodium \
+  --with-system-cares \
   --enable-libcurl \
   --with-bindir=%{_bindir} \
   --with-scriptdir=unused \
