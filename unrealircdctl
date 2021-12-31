@@ -90,8 +90,6 @@ elif [ "$1" = "version" ] ; then
 	runuser -l unrealircd -s /bin/sh -c "/usr/bin/unrealircd -v"
 elif [ "$1" = "gencloak" ] ; then
 	runuser -l unrealircd -s /bin/sh -c "/usr/bin/unrealircd -k"
-elif [ "$1" = "upgrade-conf" ] ; then
-	runuser -l unrealircd -s /bin/sh -c "/usr/bin/unrealircd -U"
 elif [ "$1" = "backtrace" ] ; then
 	echo "ERROR: UnrealIRCd was installed as RPM package, thus the backtrace functionality is unavailable!"
 	exit 1
@@ -99,9 +97,14 @@ elif [ "$1" = "spki" -o "$1" = "spkifp" ] ; then
 	CERT="/etc/unrealircd/tls/server.cert.pem"
 	if [ "$2" != "" ]; then
 		CERT="$2"
+	else
+		echo "NOTE: This script uses the default certificate location (any set::tls settings"
+		echo "are ignored). If this is not what you want then specify a certificate"
+		echo "explicitly like this: unrealircdctl spkifp /etc/unrealircd/tls/example.pem"
 	fi
 	if [ ! -f "$CERT" ]; then
 		echo "Could not open certificate: $CERT"
+		echo "You can specify a certificate like this: unrealircdctl spkifp /etc/unrealircd/tls/example.pem"
 		exit 1
 	fi
 	openssl x509 -noout -in "$CERT" -pubkey | openssl asn1parse -noout -inform pem -out /var/lib/unrealircd/tmp/tmp.public.key
@@ -129,6 +132,7 @@ elif [ "$1" = "hot-patch" -o "$1" = "cold-patch" -o "$1" = "upgrade" ] ; then
 		DNF="dnf"
 	fi
 	echo "NOTICE: Please consider running '$DNF update unrealircd' instead to update UnrealIRCd properly!"
+	exit 1
 elif [ "$1" = "genlinkblock" ] ; then
 	runuser -l unrealircd -s /bin/sh -c "/usr/bin/unrealircd -L"
 else
@@ -144,8 +148,6 @@ else
 	echo "unrealircdctl reloadtls     Reload the SSL/TLS certificates"
 	echo "unrealircdctl restart       Restart the IRC Server (stop+start)"
 	echo "unrealircdctl upgrade       Upgrade UnrealIRCd to the latest version"
-	echo "unrealircdctl upgrade-conf  Upgrade the configuration file from UnrealIRCd"
-	echo "                            3.2.x/4.x to 5.x format"
 	echo "unrealircdctl mkpasswd      Hash a password"
 	echo "unrealircdctl version       Display the UnrealIRCd version"
 	echo "unrealircdctl croncheck     For use in crontab: this checks if the server"

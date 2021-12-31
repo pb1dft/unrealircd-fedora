@@ -1,9 +1,11 @@
 %global sslcert %{_sysconfdir}/pki/%{name}/server.cert.pem
 %global sslkey  %{_sysconfdir}/pki/%{name}/server.key.pem
 
+%bcond_without  maxmind
+
 Summary:        Open Source IRC server
 Name:           unrealircd
-Version:        5.2.3
+Version:        6.0.1.1
 Release:        1%{?dist}
 # UnrealIRCd itself is GPLv2 but uses other source codes, breakdown:
 # BSD: include/mempool.h and src/mempool.c
@@ -19,6 +21,8 @@ Source4:        unrealircd.tmpfilesd
 Source10:       unrealircdctl
 # Apply Fedora system-wide crypto policy
 Patch0:         unrealircd-5.0.7-crypto-policy.patch
+# Disable GeoIP to avoid dependency to legacy GeoIP
+Patch1:         unrealircd-6.0.1.1-geoip.patch
 BuildRequires:  gnupg2
 BuildRequires:  gcc
 BuildRequires:  make
@@ -32,6 +36,7 @@ BuildRequires:  pcre2-devel >= 10.00
 BuildRequires:  libargon2-devel >= 20161029
 BuildRequires:  libsodium-devel >= 1.0.16
 BuildRequires:  c-ares-devel >= 1.6.0
+BuildRequires:  jansson-devel >= 2.0.0
 BuildRequires:  libcurl-devel
 %if 0%{?fedora} || (0%{?rhel} && 0%{?rhel} > 7)
 BuildRequires:  systemd-rpm-macros
@@ -50,6 +55,23 @@ IRCd with a strong focus on modularity, an advanced and highly configurable
 configuration file. Key features include SSL/TLS, cloaking, advanced anti-
 flood and anti-spam systems, swear filtering and module support.
 
+%if %{with maxmind}
+%package maxmind
+Summary:        GeoIP module using MaxMind databases for UnrealIRCd
+%if 0%{?fedora} || 0%{?rhel} > 8
+BuildRequires:  libmaxminddb-devel >= 1.4.3
+%else
+BuildRequires:  libmaxminddb-devel >= 1.2.0
+%endif
+Requires:       %{name}%{?_isa} = %{version}-%{release}
+
+%description maxmind
+UnrealIRCd is an Open Source IRC server with a strong focus on modularity.
+
+This package provides an UnrealIRCd module to support GeoIP using MaxMind's
+GeoIP2 C library and databases.
+%endif
+
 %prep
 %{gpgverify} --keyring='%{SOURCE2}' --signature='%{SOURCE1}' --data='%{SOURCE0}'
 %setup -q
@@ -57,6 +79,8 @@ flood and anti-spam systems, swear filtering and module support.
 %patch0 -p1 -b .crypto-policy
 touch -c -r doc/conf/examples/example.conf{.crypto-policy,}
 %endif
+%patch1 -p1 -b .geoip
+touch -c -r doc/conf/modules.default.conf{.geoip,}
 
 %build
 %if 0%{?rhel} == 7
@@ -64,6 +88,10 @@ sed \
   -e 's|include/openssl/|include/openssl11/openssl/|g' \
   -e 's|\(CRYPTOLIB="-lssl -lcrypto\).*|\1 -L%{_libdir}/openssl11"\nCFLAGS="$CFLAGS -I%{_includedir}/openssl11"|' \
   -i configure
+%endif
+
+%if %{with maxmind} && 0%{?rhel} && 0%{?rhel} < 9
+sed -e 's|libmaxminddb >= 1.4.3|libmaxminddb >= 1.2.0|g' -i configure
 %endif
 
 # Mention unrealircdctl compatibility shim rather script
@@ -78,7 +106,9 @@ done
   --with-system-argon2 \
   --with-system-sodium \
   --with-system-cares \
+  --with-system-jansson \
   --enable-libcurl \
+  %{?with_maxmind:--enable-libmaxminddb=yes} \
   --with-bindir=%{_bindir} \
   --with-scriptdir=unused \
   --with-confdir=%{_sysconfdir}/%{name} \
@@ -174,13 +204,28 @@ fi
 %{_bindir}/%{name}
 %{_bindir}/unrealircdctl
 %{_libdir}/%{name}/
+%{?with_maxmind:%exclude %{_libdir}/%{name}/geoip_maxmind.so}
 %dir %attr(0750,%{name},%{name}) %{_localstatedir}/cache/%{name}/
 %dir %attr(0750,%{name},%{name}) %{_localstatedir}/lib/%{name}/
 %dir %attr(0750,%{name},%{name}) %{_localstatedir}/lib/%{name}/tmp/
 %dir %attr(0750,%{name},%{name}) %{_localstatedir}/log/%{name}/
 %dir %attr(0755,%{name},%{name}) %{_rundir}/%{name}/
 
+%if %{with maxmind}
+%files maxmind
+%{_libdir}/%{name}/geoip_maxmind.so
+%endif
+
 %changelog
+* Fri Dec 31 2021 Robert Scheck <robert@fedoraproject.org> 6.0.1.1-1
+- Upgrade to 6.0.1.1 (#2033813)
+
+* Thu Dec 30 2021 Robert Scheck <robert@fedoraproject.org> 6.0.1-1
+- Upgrade to 6.0.1 (#2033813)
+
+* Wed Dec 29 2021 Robert Scheck <robert@fedoraproject.org> 6.0.0-1
+- Upgrade to 6.0.0 (#2033813)
+
 * Wed Dec 29 2021 Robert Scheck <robert@fedoraproject.org> 5.2.3-1
 - Upgrade to 5.2.3
 
