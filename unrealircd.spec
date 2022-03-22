@@ -5,8 +5,8 @@
 
 Summary:        Open Source IRC server
 Name:           unrealircd
-Version:        6.0.1.1
-Release:        2%{?dist}
+Version:        6.0.2
+Release:        1%{?dist}
 # UnrealIRCd itself is GPLv2 but uses other source codes, breakdown:
 # BSD: include/mempool.h and src/mempool.c
 # ISC: src/openssl_hostname_validation.c
@@ -18,11 +18,12 @@ Source1:        https://www.unrealircd.org/downloads/%{name}-%{version}.tar.gz.a
 Source2:        gpgkey-1D2D2B03A0B68ED11D68A24BA7A21B0A108FF4A9.gpg
 Source3:        unrealircd.service
 Source4:        unrealircd.tmpfilesd
-Source10:       unrealircdctl
 # Apply Fedora system-wide crypto policy
 Patch0:         unrealircd-5.0.7-crypto-policy.patch
 # Disable GeoIP to avoid dependency to legacy GeoIP
 Patch1:         unrealircd-6.0.1.1-geoip.patch
+# Same options like in unrealircd(ctl) shell script
+Patch2:         unrealircd-6.0.2-unrealircdctl.patch
 BuildRequires:  gnupg2
 BuildRequires:  gcc
 BuildRequires:  make
@@ -32,7 +33,11 @@ BuildRequires:  openssl-devel
 %else
 BuildRequires:  openssl11-devel
 %endif
+%if 0%{?fedora} || 0%{?rhel} > 8
+BuildRequires:  pcre2-devel >= 10.34
+%else
 BuildRequires:  pcre2-devel >= 10.00
+%endif
 BuildRequires:  libargon2-devel >= 20161029
 BuildRequires:  libsodium-devel >= 1.0.16
 BuildRequires:  c-ares-devel >= 1.6.0
@@ -81,6 +86,7 @@ touch -c -r doc/conf/examples/example.conf{.crypto-policy,}
 %endif
 %patch1 -p1 -b .geoip
 touch -c -r doc/conf/modules.default.conf{.geoip,}
+%patch2 -p1 -b .unrealircdctl
 
 %build
 %if 0%{?rhel} == 7
@@ -90,12 +96,18 @@ sed \
   -i configure
 %endif
 
+# https://github.com/unrealircd/unrealircd/pull/183
 %if %{with maxmind} && 0%{?rhel} && 0%{?rhel} < 9
 sed -e 's|libmaxminddb >= 1.4.3|libmaxminddb >= 1.2.0|g' -i configure
 %endif
 
-# Mention unrealircdctl compatibility shim rather script
-for file in src/{conf,misc,modulemanager,modules,tls}.c doc/conf/examples/*.conf; do
+# https://github.com/unrealircd/unrealircd/pull/196
+%if 0%{?rhel} && 0%{?rhel} < 9
+sed -e 's|libpcre2-8 >= 10.34|libpcre2-8 >= 10.00|g' -i configure
+%endif
+
+# Mention new unrealircdctl tool rather than shell script
+for file in src/{conf,ircd,misc,modulemanager,proc_io_server,unrealircdctl}.c doc/conf/examples/*.conf; do
   sed -e 's|./unrealircd |unrealircdctl |g' ${file} > ${file}.tmp
   touch -c -r ${file} ${file}.tmp && mv -f ${file}.tmp ${file}
 done
@@ -119,6 +131,7 @@ done
   --with-datadir=%{_localstatedir}/lib/%{name} \
   --with-docdir=unused \
   --with-pidfile=%{_rundir}/%{name}/%{name}.pid \
+  --with-controlfile=%{_rundir}/%{name}/%{name}.ctl \
   --with-permissions=0640 \
   --enable-dynamic-linking \
   --with-privatelibdir=no
@@ -150,9 +163,6 @@ ln -sf ../tls/certs/ca-bundle.crt $RPM_BUILD_ROOT%{_sysconfdir}/pki/%{name}/curl
 install -D -p -m 0644 %{SOURCE3} $RPM_BUILD_ROOT%{_unitdir}/%{name}.service
 install -D -p -m 0644 %{SOURCE4} $RPM_BUILD_ROOT%{_tmpfilesdir}/%{name}.conf
 mkdir -p $RPM_BUILD_ROOT%{_rundir}/%{name}/
-
-# Install compatibility shim for unrealircd script
-install -D -p -m 0755 %{SOURCE10} $RPM_BUILD_ROOT%{_bindir}/unrealircdctl
 
 %pre
 getent group %{name} > /dev/null || %{_sbindir}/groupadd -r %{name}
@@ -217,6 +227,9 @@ fi
 %endif
 
 %changelog
+* Mon Mar 21 2022 Robert Scheck <robert@fedoraproject.org> 6.0.2-1
+- Upgrade to 6.0.2 (#2038245)
+
 * Sat Jan 22 2022 Fedora Release Engineering <releng@fedoraproject.org> - 6.0.1.1-2
 - Rebuilt for https://fedoraproject.org/wiki/Fedora_36_Mass_Rebuild
 
