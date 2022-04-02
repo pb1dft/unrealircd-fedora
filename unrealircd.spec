@@ -5,7 +5,7 @@
 
 Summary:        Open Source IRC server
 Name:           unrealircd
-Version:        6.0.2
+Version:        6.0.3
 Release:        1%{?dist}
 # UnrealIRCd itself is GPLv2 but uses other source codes, breakdown:
 # BSD: include/mempool.h and src/mempool.c
@@ -23,7 +23,7 @@ Patch0:         unrealircd-5.0.7-crypto-policy.patch
 # Disable GeoIP to avoid dependency to legacy GeoIP
 Patch1:         unrealircd-6.0.1.1-geoip.patch
 # Same options like in unrealircd(ctl) shell script
-Patch2:         unrealircd-6.0.2-unrealircdctl.patch
+Patch2:         unrealircd-6.0.3-unrealircdctl.patch
 BuildRequires:  gnupg2
 BuildRequires:  gcc
 BuildRequires:  make
@@ -108,7 +108,7 @@ sed -e 's|libpcre2-8 >= 10.34|libpcre2-8 >= 10.00|g' -i configure
 
 # Mention new unrealircdctl tool rather than shell script
 for file in src/{conf,ircd,misc,modulemanager,proc_io_server,unrealircdctl}.c doc/conf/examples/*.conf; do
-  sed -e 's|./unrealircd |unrealircdctl |g' ${file} > ${file}.tmp
+  sed -e 's|\./unrealircd\([ "]\)|unrealircdctl\1|g' ${file} > ${file}.tmp
   touch -c -r ${file} ${file}.tmp && mv -f ${file}.tmp ${file}
 done
 
@@ -227,6 +227,9 @@ fi
 %endif
 
 %changelog
+* Sat Apr 02 2022 Robert Scheck <robert@fedoraproject.org> 6.0.3-1
+- Upgrade to 6.0.3 (#2071197)
+
 * Mon Mar 21 2022 Robert Scheck <robert@fedoraproject.org> 6.0.2-1
 - Upgrade to 6.0.2 (#2038245)
 

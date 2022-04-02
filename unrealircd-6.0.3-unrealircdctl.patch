@@ -1,49 +1,46 @@
-Patch by Robert Scheck <robert@fedoraproject.org> for UnrealIRCd >= 6.0.2 which implements
+Patch by Robert Scheck <robert@fedoraproject.org> for UnrealIRCd >= 6.0.3 which implements
 the same options like in the upstream 'unrealircd' shell script, which was before 6.0.2
 shipped by this downstream as compatibility shim called 'unrealircdctl' to avoid file name
 conflicts with the same-named ELF executable binary.
 
---- unrealircd-6.0.2/src/unrealircdctl.c		2022-01-28 16:34:57.000000000 +0100
-+++ unrealircd-6.0.2/src/unrealircdctl.c.unrealircd	2022-03-22 01:52:39.932978112 +0100
+--- unrealircd-6.0.3/src/unrealircdctl.c		2022-04-01 16:28:45.000000000 +0200
++++ unrealircd-6.0.3/src/unrealircdctl.c.unrealircd	2022-04-02 13:53:28.630301007 +0200
 @@ -24,6 +24,7 @@
   * @brief UnrealIRCd Control
   */
  #include "unrealircd.h"
 +#include <pwd.h>
  
- extern int procio_client(const char *command, int auto_color_logs);
- 
-@@ -35,6 +36,11 @@
- 	       "reloadtls      - Reload the SSL/TLS certificates\n"
- 	       "status         - Show current status of server\n"
- 	       "module-status  - Show currently loaded modules\n"
-+	       "mkpasswd       - Hash a password\n"
-+	       "gencloak       - Display 3 random cloak keys\n"
-+	       "spkifp         - Display SPKI Fingerprint\n"
+ #ifdef _WIN32
+  #define UNREALCMD "unrealircdctl"
+@@ -45,6 +46,8 @@
+ 	       "mkpasswd       - Hash a password\n"
+ 	       "gencloak       - Display 3 random cloak keys\n"
+ 	       "spkifp         - Display SPKI Fingerprint\n"
 +	       "genlinkblock   - Generate link { } block for the other side\n"
 +	       "configtest     - Test the configuration file\n"
  	       "\n", program_name);
  	exit(-1);
  }
-@@ -185,7 +191,7 @@
+@@ -195,7 +198,7 @@
  	{
  		printf("NOTE: This script uses the default certificate location (any set::tls settings\n"
  		       "are ignored). If this is not what you want then specify a certificate\n"
--		       "explicitly like this: ./unrealircd spkifp conf/tls/example.pem\n\n");
-+		       "explicitly like this: ./unrealircd spkifp /etc/unrealircd/tls/example.pem\n\n");
+-		       "explicitly like this: %s spkifp conf/tls/example.pem\n\n", UNREALCMD);
++		       "explicitly like this: %s spkifp /etc/unrealircd/tls/example.pem\n\n", UNREALCMD);
  		safe_strdup(file, "tls/server.cert.pem");
  		convert_to_absolute_path(&file, CONFDIR);
  	}
-@@ -193,7 +199,7 @@
+@@ -203,7 +206,7 @@
  	if (!file_exists(file))
  	{
  		printf("Could not open certificate: %s\n"
--		       "You can specify a certificate like this: ./unrealircd spkifp conf/tls/example.pem\n",
-+		       "You can specify a certificate like this: ./unrealircd spkifp /etc/unrealircd/tls/example.pem\n",
- 		       file);
+-		       "You can specify a certificate like this: %s spkifp conf/tls/example.pem\n",
++		       "You can specify a certificate like this: %s spkifp /etc/unrealircd/tls/example.pem\n",
+ 		       UNREALCMD, file);
  		exit(1);
  	}
-@@ -223,6 +229,118 @@
+@@ -233,6 +236,117 @@
  	exit(0);
  }
  
@@ -158,11 +155,10 @@ conflicts with the same-named ELF executable binary.
 +	exit(1);
 +}
 +
-+
  int main(int argc, char *argv[])
  {
  #ifdef _WIN32
-@@ -250,6 +368,25 @@
+@@ -260,6 +374,25 @@
  		unrealircdctl_gencloak(argc, argv);
  	else if (!strcmp(argv[1], "spkifp") || !strcmp(argv[1], "spki"))
  		unrealircdctl_spkifp(argc, argv);
