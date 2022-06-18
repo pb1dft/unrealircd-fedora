@@ -5,7 +5,7 @@
 
 Summary:        Open Source IRC server
 Name:           unrealircd
-Version:        6.0.3
+Version:        6.0.4
 Release:        1%{?dist}
 # UnrealIRCd itself is GPLv2 but uses other source codes, breakdown:
 # BSD: include/mempool.h and src/mempool.c
@@ -19,7 +19,7 @@ Source2:        gpgkey-1D2D2B03A0B68ED11D68A24BA7A21B0A108FF4A9.gpg
 Source3:        unrealircd.service
 Source4:        unrealircd.tmpfilesd
 # Apply Fedora system-wide crypto policy
-Patch0:         unrealircd-5.0.7-crypto-policy.patch
+Patch0:         unrealircd-6.0.4-crypto-policy.patch
 # Disable GeoIP to avoid dependency to legacy GeoIP
 Patch1:         unrealircd-6.0.1.1-geoip.patch
 # Same options like in unrealircd(ctl) shell script
@@ -227,6 +227,9 @@ fi
 %endif
 
 %changelog
+* Sat Jun 18 2022 Robert Scheck <robert@fedoraproject.org> 6.0.4-1
+- Upgrade to 6.0.4 (#2090417)
+
 * Sat Apr 02 2022 Robert Scheck <robert@fedoraproject.org> 6.0.3-1
 - Upgrade to 6.0.3 (#2071197)
 
