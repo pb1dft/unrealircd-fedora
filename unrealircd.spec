@@ -6,7 +6,7 @@
 Summary:        Open Source IRC server
 Name:           unrealircd
 Version:        6.0.4
-Release:        1%{?dist}
+Release:        2%{?dist}
 # UnrealIRCd itself is GPLv2 but uses other source codes, breakdown:
 # BSD: include/mempool.h and src/mempool.c
 # ISC: src/openssl_hostname_validation.c
@@ -227,6 +227,9 @@ fi
 %endif
 
 %changelog
+* Sat Jul 23 2022 Fedora Release Engineering <releng@fedoraproject.org> - 6.0.4-2
+- Rebuilt for https://fedoraproject.org/wiki/Fedora_37_Mass_Rebuild
+
 * Sat Jun 18 2022 Robert Scheck <robert@fedoraproject.org> 6.0.4-1
 - Upgrade to 6.0.4 (#2090417)
 
