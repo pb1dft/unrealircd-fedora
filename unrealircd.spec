@@ -6,7 +6,7 @@
 Summary:        Open Source IRC server
 Name:           unrealircd
 Version:        6.0.4
-Release:        2%{?dist}
+Release:        3%{?dist}
 # UnrealIRCd itself is GPLv2 but uses other source codes, breakdown:
 # BSD: include/mempool.h and src/mempool.c
 # ISC: src/openssl_hostname_validation.c
@@ -16,8 +16,9 @@ URL:            https://www.unrealircd.org/
 Source0:        https://www.unrealircd.org/downloads/%{name}-%{version}.tar.gz
 Source1:        https://www.unrealircd.org/downloads/%{name}-%{version}.tar.gz.asc
 Source2:        gpgkey-1D2D2B03A0B68ED11D68A24BA7A21B0A108FF4A9.gpg
-Source3:        unrealircd.service
-Source4:        unrealircd.tmpfilesd
+Source3:        %{name}.service
+Source4:        %{name}.tmpfilesd
+Source5:        %{name}.sysusersd
 # Apply Fedora system-wide crypto policy
 Patch0:         unrealircd-6.0.4-crypto-policy.patch
 # Disable GeoIP to avoid dependency to legacy GeoIP
@@ -43,14 +44,10 @@ BuildRequires:  libsodium-devel >= 1.0.16
 BuildRequires:  c-ares-devel >= 1.6.0
 BuildRequires:  jansson-devel >= 2.0.0
 BuildRequires:  libcurl-devel
-%if 0%{?fedora} || (0%{?rhel} && 0%{?rhel} > 7)
 BuildRequires:  systemd-rpm-macros
-%else
-BuildRequires:  systemd
-%endif
-%{?systemd_requires}
-Requires(pre):  shadow-utils
 Requires(post): %{_bindir}/openssl
+%{?systemd_requires}
+%{?sysusers_requires_compat}
 
 %description
 UnrealIRCd is an Open Source IRC server based on the branch of IRCu called
@@ -162,12 +159,11 @@ ln -sf ../tls/certs/ca-bundle.crt $RPM_BUILD_ROOT%{_sysconfdir}/pki/%{name}/curl
 # Install systemd and tmpfiles files
 install -D -p -m 0644 %{SOURCE3} $RPM_BUILD_ROOT%{_unitdir}/%{name}.service
 install -D -p -m 0644 %{SOURCE4} $RPM_BUILD_ROOT%{_tmpfilesdir}/%{name}.conf
+install -D -p -m 0644 %{SOURCE5} $RPM_BUILD_ROOT%{_sysusersdir}/%{name}.conf
 mkdir -p $RPM_BUILD_ROOT%{_rundir}/%{name}/
 
 %pre
-getent group %{name} > /dev/null || %{_sbindir}/groupadd -r %{name}
-getent passwd %{name} > /dev/null || %{_sbindir}/useradd -r -g %{name} -d %{_localstatedir}/lib/%{name} -s /sbin/nologin -c "UnrealIRCd" %{name}
-exit 0
+%sysusers_create_compat %{SOURCE5}
 
 %post
 %systemd_post %{name}.service
@@ -210,6 +206,7 @@ fi
 %config(noreplace) %attr(0640,root,%{name}) %{_sysconfdir}/%{name}/help/*.conf
 %{_sysconfdir}/%{name}/tls
 %{_unitdir}/%{name}.service
+%{_sysusersdir}/%{name}.conf
 %{_tmpfilesdir}/%{name}.conf
 %{_bindir}/%{name}
 %{_bindir}/unrealircdctl
@@ -227,6 +224,9 @@ fi
 %endif
 
 %changelog
+* Fri Jul 29 2022 Robert Scheck <robert@fedoraproject.org> 6.0.4-3
+- Added sysusers.d file to achieve user() and group() provides
+
 * Sat Jul 23 2022 Fedora Release Engineering <releng@fedoraproject.org> - 6.0.4-2
 - Rebuilt for https://fedoraproject.org/wiki/Fedora_37_Mass_Rebuild
 
