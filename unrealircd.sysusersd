@@ -1,2 +1,2 @@
 #Type  Name        ID  GECOS         Home directory       Shell
-u      unrealircd  -   "UnrealIRCd"  /var/lib/unrealircd  /sbin/nologin
+u      unrealircd  -   "UnrealIRCd"  /var/lib/unrealircd  -
