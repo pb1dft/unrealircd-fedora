@@ -1,11 +1,11 @@
-Patch by Robert Scheck <robert@fedoraproject.org> for UnrealIRCd >= 6.0.4 to apply the
+Patch by Robert Scheck <robert@fedoraproject.org> for UnrealIRCd >= 6.0.6 to apply the
 Fedora system-wide crypto policy by default to the UnrealIRCd configuration file to follow
 https://docs.fedoraproject.org/en-US/packaging-guidelines/CryptoPolicies/ properly.
 
---- unrealircd-6.0.4/doc/conf/examples/example.conf	2022-06-17 13:37:15.000000000 +0200
-+++ unrealircd-6.0.4/doc/conf/examples/example.conf	2022-06-18 23:28:57.436037444 +0200
+--- unrealircd-6.0.6/doc/conf/examples/example.conf	2023-02-03 07:02:03.000000000 +0100
++++ unrealircd-6.0.6/doc/conf/examples/example.conf	2023-02-04 03:16:25.787798783 +0100
 @@ -528,6 +528,11 @@
- 		//	except { connect-delay 10; }
+ 		//	except { connect-time 10; }
  		//}
  	}
 +
