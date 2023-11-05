@@ -1,4 +1,4 @@
-Nasty hack by Robert Scheck <robert@fedoraproject.org> for UnrealIRCd >= 6.1.0 which disables all
+Nasty hack by Robert Scheck <robert@fedoraproject.org> for UnrealIRCd >= 6.1.2 which disables all
 default upstream GeoIP functionalities in UnrealIRCd, because:
 
 As of writing, the origin of the two GeoIP Legacy databases provided by UnrealIRCd upstream is, at
@@ -22,9 +22,9 @@ See also:
  - https://blog.maxmind.com/2020/06/01/retirement-of-geoip-legacy-downloadable-databases-in-may-2022/
  - https://blog.maxmind.com/2019/12/18/significant-changes-to-accessing-and-using-geolite2-databases/
 
---- unrealircd-6.1.0/doc/conf/modules.default.conf		2023-05-05 08:01:48.000000000 +0200
-+++ unrealircd-6.1.0/doc/conf/modules.default.conf.geoip	2023-05-06 23:15:36.297501633 +0200
-@@ -207,7 +207,7 @@
+--- unrealircd-6.1.2.3/doc/conf/modules.default.conf		2023-10-13 08:18:12.000000000 +0200
++++ unrealircd-6.1.2.3/doc/conf/modules.default.conf.geoip	2023-10-29 21:10:17.488457555 +0100
+@@ -218,7 +218,7 @@
  loadmodule "extbans/timedban"; /* +b ~time (old ~t mode, timed bans / temporary bans) */
  loadmodule "extbans/partmsg"; /* +b ~partmsg (old ~p mode, hide part/quit message) */
  loadmodule "extbans/securitygroup"; /* +b ~security-group (old ~G mode, security group) */
@@ -33,13 +33,15 @@ See also:
  loadmodule "extbans/msgbypass"; /* +e ~msgbypass (old ~m mode, bypass message restrictions) */
  loadmodule "extbans/flood"; /* +e ~flood (flood exemption for chanmode +f/+F) */
  
-@@ -280,10 +280,34 @@
+@@ -291,12 +291,36 @@
  loadmodule "real-quit-reason"; /* unrealircd.org/real-quit-reason for servers only */
  loadmodule "targetfloodprot"; /* set::anti-flood::target-flood protection */
  loadmodule "watch-backend"; /* used by watch and other modules */
 -loadmodule "geoip_base"; /* needed for ALL geoip functions */
 +// loadmodule "geoip_base"; /* needed for ALL geoip functions */ /* Disabled by Fedora intentionally, please read the end of this file */
  loadmodule "websocket_common"; /* helper functions for websocket (internal) */
+ loadmodule "spamreport"; /* Spam reporting to a blacklist */
+ loadmodule "crule"; /* Rules in spamfilter::rule and deny link::rule */
  
 -loadmodule "geoip_classic";
 +/* As of writing, the origin of the two GeoIP Legacy databases provided by UnrealIRCd upstream is, at
