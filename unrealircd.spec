@@ -6,7 +6,7 @@
 
 Summary:        Open Source IRC server
 Name:           unrealircd
-Version:        6.1.5
+Version:        6.1.6
 Release:        1%{?dist}
 # UnrealIRCd declares itself as GPL-2.0-or-later as it's the common denominator for
 # a GPL-1.0-or-later and GPL-2.0-or-later mixture, breakdown of other source codes:
@@ -240,6 +240,9 @@ fi
 %endif
 
 %changelog
+* Sat Jun 15 2024 Robert Scheck <robert@fedoraproject.org> 6.1.6-1
+- Upgrade to 6.1.6 (#2290902)
+
 * Sun May 12 2024 Robert Scheck <robert@fedoraproject.org> 6.1.5-1
 - Upgrade to 6.1.5 (#2276377)
 
