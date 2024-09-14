@@ -2,12 +2,12 @@
 %global sslkey  %{_sysconfdir}/pki/%{name}/server.key.pem
 
 %bcond_without  maxmind
-%global pcre2   10.42
+%global pcre2   10.44
 
 Summary:        Open Source IRC server
 Name:           unrealircd
-Version:        6.1.6
-Release:        2%{?dist}
+Version:        6.1.7.2
+Release:        1%{?dist}
 # UnrealIRCd declares itself as GPL-2.0-or-later as it's the common denominator for
 # a GPL-1.0-or-later and GPL-2.0-or-later mixture, breakdown of other source codes:
 # BSD-3-Clause: include/mempool.h and src/mempool.c
@@ -25,19 +25,15 @@ Source5:        %{name}.sysusersd
 # Apply Fedora system-wide crypto policy
 Patch0:         unrealircd-6.0.6-crypto-policy.patch
 # Disable GeoIP to avoid dependency to legacy GeoIP
-Patch1:         unrealircd-6.1.2-geoip.patch
+Patch1:         unrealircd-6.1.7-geoip.patch
 # Same options like in unrealircd(ctl) shell script
 Patch2:         unrealircd-6.0.3-unrealircdctl.patch
 BuildRequires:  gnupg2
 BuildRequires:  gcc
 BuildRequires:  make
 BuildRequires:  %{_bindir}/openssl
-%if 0%{?fedora} || 0%{?rhel} > 7
 BuildRequires:  openssl-devel
-%else
-BuildRequires:  openssl11-devel
-%endif
-%if 0%{?fedora} || 0%{?rhel} > 8
+%if 0%{?fedora} || 0%{?rhel} >= 9
 BuildRequires:  pcre2-devel >= 10.36
 %else
 Provides:       bundled(pcre2) = %{pcre2}
@@ -63,7 +59,7 @@ flood and anti-spam systems, swear filtering and module support.
 %if %{with maxmind}
 %package maxmind
 Summary:        GeoIP module using MaxMind databases for UnrealIRCd
-%if 0%{?fedora} || 0%{?rhel} > 8
+%if 0%{?fedora} || 0%{?rhel} >= 9
 BuildRequires:  libmaxminddb-devel >= 1.4.3
 %else
 BuildRequires:  libmaxminddb-devel >= 1.2.0
@@ -80,23 +76,14 @@ GeoIP2 C library and databases.
 %prep
 %{gpgverify} --keyring='%{SOURCE2}' --signature='%{SOURCE1}' --data='%{SOURCE0}'
 %setup -q
-%if 0%{?fedora} || 0%{?rhel} >= 8
 %patch -P0 -p1 -b .crypto-policy
 touch -c -r doc/conf/examples/example.conf{.crypto-policy,}
-%endif
 %patch -P1 -p1 -b .geoip
 touch -c -r doc/conf/modules.default.conf{.geoip,}
 %patch -P2 -p1 -b .unrealircdctl
 
 %build
-%if 0%{?rhel} == 7
-sed \
-  -e 's|include/openssl/|include/openssl11/openssl/|g' \
-  -e 's|\(CRYPTOLIB="-lssl -lcrypto\).*|\1 -L%{_libdir}/openssl11"\nCFLAGS="$CFLAGS -I%{_includedir}/openssl11"|' \
-  -i configure
-%endif
-
-%if 0%{?rhel} && 0%{?rhel} < 9
+%if 0%{?rhel} == 8
 # Bundling option for PCRE2 in UnrealIRCd itself is not really suitable for
 # distribution packaging, thus build it first and pretend it as system one.
 BUNDLED=$PWD/extras/pcre2
@@ -115,7 +102,7 @@ export PKG_CONFIG_PATH="$BUNDLED%{_libdir}/pkgconfig"
 %endif
 
 # https://github.com/unrealircd/unrealircd/pull/183
-%if %{with maxmind} && 0%{?rhel} && 0%{?rhel} < 9
+%if %{with maxmind} && 0%{?rhel} == 8
 sed -e 's|libmaxminddb >= 1.4.3|libmaxminddb >= 1.2.0|g' -i configure
 %endif
 
@@ -240,6 +227,9 @@ fi
 %endif
 
 %changelog
+* Sat Sep 14 2024 Robert Scheck <robert@fedoraproject.org> 6.1.7.2-1
+- Upgrade to 6.1.7.2 (#2297919)
+
 * Sat Jul 20 2024 Fedora Release Engineering <releng@fedoraproject.org> - 6.1.6-2
 - Rebuilt for https://fedoraproject.org/wiki/Fedora_41_Mass_Rebuild
 
