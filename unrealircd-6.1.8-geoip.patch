@@ -1,4 +1,4 @@
-Nasty hack by Robert Scheck <robert@fedoraproject.org> for UnrealIRCd >= 6.1.7 which disables all
+Nasty hack by Robert Scheck <robert@fedoraproject.org> for UnrealIRCd >= 6.1.8 which disables all
 default upstream GeoIP functionalities in UnrealIRCd, because:
 
 As of writing, the origin of the two GeoIP Legacy databases provided by UnrealIRCd upstream is, at
@@ -22,8 +22,8 @@ See also:
  - https://blog.maxmind.com/2020/06/01/retirement-of-geoip-legacy-downloadable-databases-in-may-2022/
  - https://blog.maxmind.com/2019/12/18/significant-changes-to-accessing-and-using-geolite2-databases/
 
---- unrealircd-6.1.7.2/doc/conf/modules.default.conf		2024-08-24 08:09:19.000000000 +0200
-+++ unrealircd-6.1.7.2/doc/conf/modules.default.conf.geoip	2024-09-14 20:41:01.549449281 +0200
+--- unrealircd-6.1.8/doc/conf/modules.default.conf		2024-10-11 07:39:38.000000000 +0200
++++ unrealircd-6.1.8/doc/conf/modules.default.conf.geoip	2024-10-12 23:36:25.053387669 +0200
 @@ -218,10 +218,10 @@
  loadmodule "extbans/timedban"; /* +b ~time (old ~t mode, timed bans / temporary bans) */
  loadmodule "extbans/partmsg"; /* +b ~partmsg (old ~p mode, hide part/quit message) */
@@ -34,10 +34,17 @@ See also:
  loadmodule "extbans/flood"; /* +e ~flood (flood exemption for chanmode +f/+F) */
 -loadmodule "extbans/asn"; /* +b ~asn (ASN via geoip) */
 +// loadmodule "extbans/asn"; /* +b ~asn (ASN via geoip) */ /* Disabled by Fedora intentionally, please read the end of this file */
+ loadmodule "extbans/inherit"; /* +b ~inherit (inherit bans from another channel) */
  
  
- /*** IRCv3 extensions ***/
-@@ -293,12 +293,36 @@
+@@ -288,18 +288,42 @@
+ loadmodule "connthrottle"; /* see https://www.unrealircd.org/docs/Connthrottle */
+ loadmodule "userip-tag"; /* unrealircd.org/userip tag for ircops (IP address) */
+ loadmodule "userhost-tag"; /* unrealircd.org/userhost tag for ircops (real host) */
+-loadmodule "geoip-tag"; /* unrealircd.org/geoip tag for ircops (country) */
++// loadmodule "geoip-tag"; /* unrealircd.org/geoip tag for ircops (country) */ /* Disabled by Fedora intentionally, please read the end of this file */
+ loadmodule "json-log-tag"; /* unrealircd.org/json-log tag and CAP for ircops */
+ loadmodule "issued-by-tag"; /* unrealircd.org/issued-by tag for servers and ircops */
  loadmodule "real-quit-reason"; /* unrealircd.org/real-quit-reason for servers only */
  loadmodule "targetfloodprot"; /* set::anti-flood::target-flood protection */
  loadmodule "watch-backend"; /* used by watch and other modules */
