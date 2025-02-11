@@ -1,0 +1,91 @@
+From 72af36d2a34cc75b0879c7e291a52f017a06ad08 Mon Sep 17 00:00:00 2001
+From: Bram Matthys <syzop@vulnscan.org>
+Date: Mon, 10 Feb 2025 11:26:34 +0100
+Subject: [PATCH] Fix problem with upcoming GCC 15 that assumes C23. GCC 15 is
+ not released yet and is scheduled for April/May 2025.
+
+We now have a ./configure check. If a func() declaration is interpreted
+as meaning 0 arguments, so C23 style, then we now add -std=gnu17 to
+CFLAGS. If not, then we don't set an explicit C standard version.
+
+Closes https://bugs.unrealircd.org/view.php?id=6495
+---
+ configure            | 33 +++++++++++++++++++++++++++++++++
+ configure.ac         | 19 +++++++++++++++++++
+ doc/RELEASE-NOTES.md |  7 +++++--
+ 3 files changed, 57 insertions(+), 2 deletions(-)
+
+diff --git a/configure b/configure
+index 8d2e05351..2237a4897 100755
+--- a/configure
++++ b/configure
+@@ -9595,6 +9595,39 @@ fi
+ 
+ UNRLINCDIR="`pwd`/include"
+ 
++{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking if explicit -std=gnu17 is needed" >&5
++printf %s "checking if explicit -std=gnu17 is needed... " >&6; }
++cat confdefs.h - <<_ACEOF >conftest.$ac_ext
++/* end confdefs.h.  */
++#include <sys/types.h>
++	  #include <stdlib.h>
++	  #include <sys/socket.h>
++	  #include <netinet/in.h>
++	  #include <netinet/tcp.h>
++	  #include <sys/socket.h>
++int
++main (void)
++{
++
++	  void (*test)();
++	  test = exit;
++	  test(0);
++
++  ;
++  return 0;
++}
++_ACEOF
++if ac_fn_c_try_compile "$LINENO"
++then :
++  { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: no" >&5
++printf "%s\n" "no" >&6; }
++else $as_nop
++  CFLAGS="$CFLAGS -std=gnu17"
++	{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: yes" >&5
++printf "%s\n" "yes" >&6; }
++fi
++rm -f core conftest.err conftest.$ac_objext conftest.beam conftest.$ac_ext
++
+ if test "$ac_cv_werror" = "yes" ; then
+ 	CFLAGS="$CFLAGS -Werror"
+ fi
+diff --git a/configure.ac b/configure.ac
+index 8a0778912..25f051601 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -886,6 +886,25 @@ CHECK_LIBMAXMINDDB
+ 
+ UNRLINCDIR="`pwd`/include"
+ 
++dnl This is at the end so the (potential) -std=gnu17 is not used
++dnl when compiling libraries, as their requirements may be different.
++AC_MSG_CHECKING([if explicit -std=gnu17 is needed])
++AC_COMPILE_IFELSE([AC_LANG_PROGRAM(
++	[[#include <sys/types.h>
++	  #include <stdlib.h>
++	  #include <sys/socket.h>
++	  #include <netinet/in.h>
++	  #include <netinet/tcp.h>
++	  #include <sys/socket.h>]],
++	[[
++	  void (*test)();
++	  test = exit;
++	  test(0);
++	]])],
++	[AC_MSG_RESULT(no)],
++	[CFLAGS="$CFLAGS -std=gnu17"
++	AC_MSG_RESULT(yes)])
++
+ dnl Moved to the very end to ensure it doesn't affect any libs or tests.
+ if test "$ac_cv_werror" = "yes" ; then
+ 	CFLAGS="$CFLAGS -Werror"
