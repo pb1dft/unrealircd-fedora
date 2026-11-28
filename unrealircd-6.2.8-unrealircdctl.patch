@@ -1,0 +1,1082 @@
+Patch for UnrealIRCd >= 6.2.8 RPM packages, originally by Robert Scheck <robert@fedoraproject.org>
+(unrealircd-6.0.3-unrealircdctl.patch), extended downstream by Terence Theijn <terence@theijn.nl>.
+Upstream status: downstream only (RPM packaging specific).
+
+The upstream 'unrealircd' shell script is not shipped in the RPM package (it conflicts with
+the same-named ELF binary). This patch makes unrealircdctl implement the same commands:
+
+  configtest, version, genlinkblock - run unrealircd -c/-v/-L (as 'unrealircd' when called by root)
+  start, stop, restart, croncheck   - via systemctl (restart does a configtest first)
+  upgrade                            - via dnf/yum; if the ircd binary was replaced, rebuilds
+                                       installed 3rd party modules with the NEW unrealircdctl
+                                       ('module compile-all'), like upstream's ./Config + make
+  mkcert                             - same as upstream (secp384r1, tls.cnf), root:unrealircd 0640
+  module                             - runs the module manager as 'unrealircd' and installs the
+                                       resulting .so files into MODULESDIR/third as root
+                                       (requires the unrealircd-devel subpackage)
+
+Security model: code running as the 'unrealircd' user is untrusted from root's point of view.
+- Children running as 'unrealircd' get their own session, stdin from /dev/null and their output
+  relayed through a pipe, so they cannot reach root's terminal (TIOCSTI, /dev/tty).
+- Their environment is reset and the working directory changed to the user's home.
+- Module files are opened with O_NOFOLLOW relative to the build directory fd and must be regular
+  files owned by 'unrealircd' with a single link and a size limit before root copies them.
+- mkcert refuses to write to directories that are not root-owned and non-writable all the way up.
+
+It also fixes a use-after-free of the passwd struct in the privilege drop, clears supplementary
+groups before setgid()/setuid(), and disables the 20 second alarm() for commands that may be
+long-running or interactive.
+
+--- unrealircd-6.2.8/src/unrealircdctl.c	2026-11-27 08:56:34.000000000 +0100
++++ unrealircd-6.2.8/src/unrealircdctl.c.unrealircdctl	2026-11-28 01:30:24.431768785 +0100
+@@ -24,6 +24,15 @@
+  * @brief UnrealIRCd Control
+  */
+ #include "unrealircd.h"
++#include <pwd.h>
++#include <grp.h>
++#ifndef _WIN32
++#include <sys/wait.h>
++#include <sys/stat.h>
++#include <dirent.h>
++#include <poll.h>
++#include <signal.h>
++#endif
+ 
+ #ifdef _WIN32
+  #define UNREALCMD "unrealircdctl"
+@@ -38,11 +47,24 @@
+ {
+ 	printf("Usage: %s <option>\n"
+ 	       "Where <option> is one of:\n"
+-	       "rehash         - Rehash the server (reread configuration files)\n"
++	       "configtest     - Test the configuration file\n"
++	       "start          - Start the IRC Server (via systemd)\n"
++	       "stop           - Stop the IRC Server (via systemd)\n"
++	       "rehash         - Reload the configuration file\n"
+ 	       "reloadtls      - Reload the SSL/TLS certificates\n"
+-	       "status         - Show current status of server\n"
+-	       "module-status  - Show currently loaded modules\n"
++	       "restart        - Restart the IRC Server (configtest + systemd restart)\n"
++	       "status         - Show current status of the IRC Server\n"
++	       "module-status  - Show all currently loaded modules\n"
++	       "upgrade        - Upgrade UnrealIRCd via the package manager (dnf)\n"
+ 	       "mkpasswd       - Hash a password\n"
++	       "mkcert         - Create or replace the self-signed TLS certificate\n"
++	       "                 (optionally pass a path prefix; normal path rules apply)\n"
++	       "version        - Display the UnrealIRCd version\n"
++	       "module         - Install, uninstall and rebuild (compile-all) 3rd party modules\n"
++	       "                 (requires the unrealircd-devel package)\n"
++	       "croncheck      - For use in crontab: this checks if the server\n"
++	       "                 is running. If not, the server is started.\n"
++	       "genlinkblock   - Generate link { } block for the other side.\n"
+ 	       "gencloak       - Display 3 random cloak keys\n"
+ 	       "spkifp         - Display SPKI Fingerprint\n"
+ 	       "\n",
+@@ -201,7 +223,7 @@
+ 		       "link block, with the right port and the correct spkifp(s), and it uses\n"
+ 		       "your configured set::server-linking and set::tls certificates. This\n"
+ 		       "'spkifp' command ignores those and just reads the default certificate,\n"
+-		       "or a file you specify like '%s spkifp conf/tls/example.pem'.\n\n",
++		       "or a file you specify like '%s spkifp /etc/unrealircd/tls/example.pem'.\n\n",
+ 		       UNREALCMD, UNREALCMD);
+ 		safe_strdup(file, "tls/server.cert.pem");
+ 		convert_to_absolute_path(&file, CONFDIR);
+@@ -210,7 +232,7 @@
+ 	if (!file_exists(file))
+ 	{
+ 		printf("Could not open certificate: %s\n"
+-		       "You can specify a certificate like this: %s spkifp conf/tls/example.pem\n",
++		       "You can specify a certificate like this: %s spkifp /etc/unrealircd/tls/example.pem\n",
+ 		       file, UNREALCMD);
+ 		exit(1);
+ 	}
+@@ -240,6 +262,944 @@
+ 	exit(0);
+ }
+ 
++/* ---- Downstream (RPM) additions -------------------------------------------
++ * The upstream 'unrealircd' shell script is not shipped in the RPM package,
++ * so unrealircdctl implements the same commands here, mapped onto systemd,
++ * dnf and the unrealircd-devel subpackage where needed.
++ *
++ * Security notes: anything executed as the unprivileged 'unrealircd' user
++ * (the ircd binary loading 3rd party modules, the module manager running
++ * 'make' in a directory owned by that user) must be treated as untrusted
++ * when we are root. Such children run in their own session, without access
++ * to our terminal, and every file they produce is opened without following
++ * symlinks and validated before root copies it.
++ */
++#define RPM_SERVICE    "unrealircd.service"
++#define RPM_USER       "unrealircd"
++#define RPM_IRCD       BINDIR "/unrealircd"
++#define RPM_OPENSSL    "/usr/bin/openssl"
++#define RPM_SYSTEMCTL  "/usr/bin/systemctl"
++#define RPM_MAX_MODULE_SIZE (64 * 1024 * 1024)
++
++/* How the output of a child process is handled */
++#define RUN_TTY    0  /* inherit our stdin/stdout/stderr (trusted, root-run tools only) */
++#define RUN_PIPE   1  /* new session, stdin=/dev/null, output relayed through a pipe */
++#define RUN_QUIET  2  /* new session, stdin=/dev/null, output discarded */
++
++static pid_t unrealircdctl_child = 0;
++
++void unrealircdctl_require_root(const char *what)
++{
++	if (geteuid() != 0)
++	{
++		fprintf(stderr, "ERROR: '%s' must be run as root (or via sudo).\n", what);
++		exit(1);
++	}
++}
++
++/* Look up the unrealircd user, exits on failure */
++void unrealircdctl_lookup_user(uid_t *uid, gid_t *gid, char *home, size_t homelen)
++{
++	struct passwd pwbuf, *pwd = NULL;
++	long sc = sysconf(_SC_GETPW_R_SIZE_MAX);
++	size_t buffer_len = (sc > 0) ? (size_t)sc : 16384;
++	char *buffer = malloc(buffer_len);
++	int ret;
++
++	if (buffer == NULL)
++	{
++		printf("ERROR: Failed to allocate buffer for getpwnam_r()!\n");
++		exit(1);
++	}
++	ret = getpwnam_r(RPM_USER, &pwbuf, buffer, buffer_len, &pwd);
++	if (ret != 0)
++	{
++		printf("ERROR: Looking up system user '%s' failed: %s\n", RPM_USER, strerror(ret));
++		exit(1);
++	}
++	if (pwd == NULL)
++	{
++		printf("ERROR: System user '%s' does not exist!\n", RPM_USER);
++		exit(1);
++	}
++	*uid = pwd->pw_uid;
++	*gid = pwd->pw_gid;
++	if (home)
++		strlcpy(home, pwd->pw_dir ? pwd->pw_dir : "/", homelen);
++	free(buffer);
++}
++
++void unrealircdctl_permdrop(void)
++{
++	uid_t uid;
++	gid_t gid;
++	char home[PATH_MAX];
++
++	if (getuid() != 0)
++	{
++		printf("ERROR: Functionality may not be used by unprivileged users!\n");
++		exit(1);
++	}
++
++	unrealircdctl_lookup_user(&uid, &gid, home, sizeof(home));
++
++	if (setgroups(0, NULL) != 0)
++	{
++		printf("ERROR: Unable to drop supplementary groups using setgroups()!\n");
++		exit(1);
++	}
++
++	if (setgid(gid) != 0)
++	{
++		printf("ERROR: Unable to drop group privileges using setgid()!\n");
++		exit(1);
++	}
++
++	if (setuid(uid) != 0)
++	{
++		printf("ERROR: Unable to drop user privileges using setuid()!\n");
++		exit(1);
++	}
++
++	/* Do not pass root's environment (MAKEFLAGS, CC, XDG_*, ...) to the unprivileged side */
++	clearenv();
++	setenv("PATH", "/usr/local/bin:/usr/bin:/bin", 1);
++	setenv("HOME", home, 1);
++	setenv("USER", RPM_USER, 1);
++	setenv("LOGNAME", RPM_USER, 1);
++	setenv("LANG", "C.UTF-8", 1);
++	if (chdir(home) != 0 && chdir("/") != 0)
++	{
++		printf("ERROR: Unable to change directory!\n");
++		exit(1);
++	}
++}
++
++static void unrealircdctl_forward_signal(int sig)
++{
++	/* Children that run in their own session do not get terminal signals */
++	if (unrealircdctl_child > 0)
++		kill(-unrealircdctl_child, SIGTERM);
++}
++
++/** Run a command (no shell), optionally as the unrealircd user.
++ * @param cmd   argv, cmd[0] must be an absolute path
++ * @param drop  run as the unrealircd user (forces RUN_PIPE/RUN_QUIET)
++ * @param mode  RUN_TTY, RUN_PIPE or RUN_QUIET
++ * @returns the exit status, or -1 if it could not be run / was killed
++ */
++int unrealircdctl_run(char *const cmd[], int drop, int mode)
++{
++	pid_t pid;
++	int status = -1, p[2] = { -1, -1 }, exited = 0;
++	struct sigaction sa, old_int, old_term, old_hup;
++
++	if (drop && mode == RUN_TTY)
++		mode = RUN_PIPE;
++	if (mode == RUN_PIPE && (pipe(p) != 0 || fcntl(p[0], F_SETFD, FD_CLOEXEC) < 0 || fcntl(p[1], F_SETFD, FD_CLOEXEC) < 0))
++	{
++		fprintf(stderr, "ERROR: pipe() failed: %s\n", strerror(errno));
++		return -1;
++	}
++
++	fflush(stdout);
++	fflush(stderr);
++	pid = fork();
++	if (pid < 0)
++	{
++		fprintf(stderr, "ERROR: fork() failed: %s\n", strerror(errno));
++		if (p[0] >= 0)
++		{
++			close(p[0]);
++			close(p[1]);
++		}
++		return -1;
++	}
++	if (pid == 0)
++	{
++		if (mode != RUN_TTY)
++		{
++			int devnull = open("/dev/null", O_RDWR);
++			/* Detach from the controlling terminal: no TIOCSTI, no /dev/tty */
++			setsid();
++			if (devnull < 0)
++				_exit(127);
++			dup2(devnull, 0);
++			if (mode == RUN_PIPE)
++			{
++				dup2(p[1], 1);
++				dup2(p[1], 2);
++			} else {
++				dup2(devnull, 1);
++				dup2(devnull, 2);
++			}
++			if (devnull > 2)
++				close(devnull);
++		}
++		if (drop)
++			unrealircdctl_permdrop();
++		execv(cmd[0], cmd);
++		fprintf(stderr, "ERROR: Could not execute %s: %s\n", cmd[0], strerror(errno));
++		_exit(127);
++	}
++
++	unrealircdctl_child = pid;
++	memset(&sa, 0, sizeof(sa));
++	sa.sa_handler = unrealircdctl_forward_signal;
++	sigemptyset(&sa.sa_mask);
++	sigaction(SIGINT, &sa, &old_int);
++	sigaction(SIGTERM, &sa, &old_term);
++	sigaction(SIGHUP, &sa, &old_hup);
++
++	if (mode == RUN_PIPE)
++	{
++		char buf[4096];
++		ssize_t n;
++		struct pollfd pfd;
++
++		close(p[1]);
++		pfd.fd = p[0];
++		pfd.events = POLLIN;
++		/* Relay output until the child has exited. A daemonized grandchild
++		 * keeping the pipe open must not make us hang, so once the child is
++		 * gone we only drain what is already buffered.
++		 */
++		while (1)
++		{
++			int r = poll(&pfd, 1, 200);
++			if (r > 0)
++			{
++				n = read(p[0], buf, sizeof(buf));
++				if (n > 0)
++				{
++					if (write(1, buf, n) < 0)
++						; /* ignore */
++					continue;
++				}
++				if (n == 0)
++					break; /* EOF */
++				if (errno != EINTR && errno != EAGAIN)
++					break;
++			}
++			if (!exited && waitpid(pid, &status, WNOHANG) == pid)
++			{
++				exited = 1;
++				fcntl(p[0], F_SETFL, fcntl(p[0], F_GETFL) | O_NONBLOCK);
++				while ((n = read(p[0], buf, sizeof(buf))) > 0)
++					if (write(1, buf, n) < 0)
++						break;
++				break;
++			}
++		}
++		close(p[0]);
++	}
++
++	if (!exited)
++	{
++		while (waitpid(pid, &status, 0) < 0)
++		{
++			if (errno != EINTR)
++			{
++				status = -1;
++				break;
++			}
++		}
++	}
++
++	unrealircdctl_child = 0;
++	sigaction(SIGINT, &old_int, NULL);
++	sigaction(SIGTERM, &old_term, NULL);
++	sigaction(SIGHUP, &old_hup, NULL);
++
++	if (status != -1 && WIFEXITED(status))
++		return WEXITSTATUS(status);
++	return -1;
++}
++
++/* configtest / version / genlinkblock */
++void unrealircdctl_ircd_flag(const char *flag)
++{
++	char *cmd[] = { RPM_IRCD, (char *)flag, (char *) NULL };
++
++	if (getuid() != 0)
++	{
++		/* Like upstream: run as the calling user */
++		execv(cmd[0], cmd);
++		printf("ERROR: Running 'unrealircd %s' failed: %s\n", flag, strerror(errno));
++		exit(1);
++	}
++	exit(unrealircdctl_run(cmd, 1, RUN_PIPE) == 0 ? 0 : 1);
++}
++
++void unrealircdctl_configtest(void)
++{
++	unrealircdctl_ircd_flag("-c");
++}
++
++void unrealircdctl_genlinkblock(void)
++{
++	unrealircdctl_ircd_flag("-L");
++}
++
++void unrealircdctl_version(void)
++{
++	unrealircdctl_ircd_flag("-v");
++}
++
++int unrealircdctl_systemctl(const char *action, int quiet)
++{
++	char *cmd[] = { RPM_SYSTEMCTL, (char *)action, RPM_SERVICE, (char *) NULL };
++	char *cmd_q[] = { RPM_SYSTEMCTL, "-q", (char *)action, RPM_SERVICE, (char *) NULL };
++
++	return unrealircdctl_run(quiet ? cmd_q : cmd, 0, RUN_TTY);
++}
++
++void unrealircdctl_start(void)
++{
++	unrealircdctl_require_root("start");
++	if (unrealircdctl_systemctl("is-active", 1) == 0)
++	{
++		printf("UnrealIRCd is already running.\n"
++		       "To restart UnrealIRCd, use: unrealircdctl restart\n");
++		exit(1);
++	}
++	printf("Starting UnrealIRCd\n");
++	if (unrealircdctl_systemctl("start", 0) != 0)
++	{
++		printf("=====================================================\n"
++		       "UnrealIRCd failed to start. Check for possible errors with:\n"
++		       "  journalctl -u " RPM_SERVICE " -n 50\n"
++		       "* FAQ (Frequently Asked Questions): https://www.unrealircd.org/docs/FAQ\n"
++		       "* Documentation: https://www.unrealircd.org/docs/\n"
++		       "=====================================================\n");
++		exit(1);
++	}
++	exit(0);
++}
++
++void unrealircdctl_stop(void)
++{
++	unrealircdctl_require_root("stop");
++	printf("Stopping UnrealIRCd\n");
++	if (unrealircdctl_systemctl("is-active", 1) != 0)
++	{
++		printf("ERROR: UnrealIRCd is not running\n");
++		exit(1);
++	}
++	exit(unrealircdctl_systemctl("stop", 0) == 0 ? 0 : 1);
++}
++
++void unrealircdctl_restart(void)
++{
++	char *cmd[] = { RPM_IRCD, "-c", (char *) NULL };
++
++	unrealircdctl_require_root("restart");
++	printf("Validating configuration...\n");
++	if (unrealircdctl_run(cmd, 1, RUN_QUIET) != 0)
++	{
++		/* Run it again, this time showing the output */
++		unrealircdctl_run(cmd, 1, RUN_PIPE);
++		printf("\nConfiguration test failed. Server is NOT restarted.\n");
++		exit(1);
++	}
++	printf("Configuration test OK.\n");
++	exit(unrealircdctl_systemctl("restart", 0) == 0 ? 0 : 1);
++}
++
++void unrealircdctl_croncheck(void)
++{
++	/* No root check: like upstream this may run from any crontab; starting
++	 * the service as non-root only works if polkit/sudo rules allow it.
++	 */
++	if (unrealircdctl_systemctl("is-active", 1) == 0)
++		exit(0); /* running, bail out silently */
++	printf("UnrealIRCd is not running. Starting now...\n");
++	exit(unrealircdctl_systemctl("start", 0) == 0 ? 0 : 1);
++}
++
++static int unrealircdctl_is_so(const char *name);
++
++/* Are there third party modules installed in MODULESDIR/third? */
++static int unrealircdctl_have_third_modules(void)
++{
++	char dir[PATH_MAX];
++	DIR *d;
++	struct dirent *de;
++	int found = 0;
++
++	snprintf(dir, sizeof(dir), "%s/third", MODULESDIR);
++	if (!(d = opendir(dir)))
++		return 0;
++	while (!found && (de = readdir(d)))
++		found = unrealircdctl_is_so(de->d_name);
++	closedir(d);
++	return found;
++}
++
++void unrealircdctl_upgrade(int argc, char *argv[])
++{
++	char *dnf[] = { "/usr/bin/dnf", "upgrade", "unrealircd*", (char *) NULL };
++	char *yum[] = { "/usr/bin/yum", "upgrade", "unrealircd*", (char *) NULL };
++	/* We are still the OLD unrealircdctl: run the rebuild with the new one.
++	 * Like upstream's src/modules/third/Makefile: first fetch module versions
++	 * for the new UnrealIRCd (failure tolerated), then recompile all of them.
++	 */
++	char *mmupgrade[] = { BINDIR "/unrealircdctl", "module", "upgrade", (char *) NULL };
++	char *rebuild[] = { BINDIR "/unrealircdctl", "module", "compile-all", (char *) NULL };
++	struct stat before, after;
++	int had_ircd, i;
++
++	unrealircdctl_require_root("upgrade");
++	had_ircd = (stat(RPM_IRCD, &before) == 0);
++	for (i = 2; i < argc; i++)
++	{
++		if (!strcmp(argv[i], "--rc"))
++		{
++			printf("NOTE: UnrealIRCd was installed as RPM package. Whether release candidates\n"
++			       "      are offered depends on the package repositories you have enabled.\n");
++		}
++	}
++	printf("UnrealIRCd was installed as RPM package, upgrading via the package manager...\n");
++	if (access(dnf[0], X_OK) == 0)
++		i = unrealircdctl_run(dnf, 0, RUN_TTY);
++	else
++		i = unrealircdctl_run(yum, 0, RUN_TTY);
++	if (i != 0)
++		exit(1);
++
++	/* Third party modules are compiled for one UnrealIRCd version and the new
++	 * version refuses to load them. Upstream recompiles them as part of
++	 * ./Config + make; do the same if the package manager replaced the ircd.
++	 * The package does not restart a running UnrealIRCd, so this happens
++	 * before the admin restarts it.
++	 * Exit codes: 1 = package manager failed, 2 = packages upgraded but the
++	 * modules were not rebuilt.
++	 */
++	if (had_ircd && stat(RPM_IRCD, &after) == 0 &&
++	    (before.st_ino != after.st_ino || before.st_mtime != after.st_mtime || before.st_size != after.st_size) &&
++	    unrealircdctl_have_third_modules())
++	{
++		if (!file_exists(BUILDDIR "/Makefile"))
++		{
++			fprintf(stderr, "\nERROR: UnrealIRCd was upgraded, but the third party modules in %s/third\n"
++			                "       were compiled for the previous version and will not load.\n"
++			                "       Rebuild them before restarting UnrealIRCd:\n"
++			                "  dnf install unrealircd-devel\n"
++			                "  unrealircdctl module compile-all\n", MODULESDIR);
++			exit(2);
++		}
++		printf("\nUpdating third party modules for the new UnrealIRCd version...\n");
++		if (unrealircdctl_run(mmupgrade, 0, RUN_TTY) != 0)
++			printf("NOTE: Checking for newer module versions failed, recompiling the installed ones.\n");
++		printf("\nRebuilding third party modules for the new UnrealIRCd version...\n");
++		if (unrealircdctl_run(rebuild, 0, RUN_TTY) != 0)
++		{
++			fprintf(stderr, "\nERROR: UnrealIRCd was upgraded, but rebuilding the third party modules failed.\n"
++			                "       Fix this before restarting UnrealIRCd, then run: unrealircdctl module compile-all\n");
++			exit(2);
++		}
++	}
++	printf("\nA running UnrealIRCd keeps running the old version until you restart it\n"
++	       "(this runs a configtest first and refuses to restart on errors):\n"
++	       "  unrealircdctl restart\n");
++	exit(0);
++}
++
++int unrealircdctl_ask_yes(const char *question)
++{
++	char c, first = 0;
++
++	printf("%s [Y|N] ", question);
++	fflush(stdout);
++	/* Read byte by byte (no stdio buffering), so that any further input
++	 * remains available to the openssl prompts that follow.
++	 */
++	while (read(0, &c, 1) == 1 && c != '\n')
++	{
++		if (!first)
++			first = c;
++	}
++	return (first == 'Y' || first == 'y');
++}
++
++/** Copy from an open fd to a new file 'dst' (created exclusively, never
++ * following symlinks), at most 'max' bytes. Returns 1 on success.
++ */
++int unrealircdctl_copy_fd(int in, const char *dst, mode_t mode, off_t max)
++{
++	char buf[8192];
++	ssize_t n;
++	off_t total = 0;
++	int out;
++
++	out = open(dst, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, mode);
++	if (out < 0)
++		return 0;
++	while ((n = read(in, buf, sizeof(buf))) > 0)
++	{
++		total += n;
++		if (total > max || write(out, buf, n) != n)
++		{
++			close(out);
++			unlink(dst);
++			return 0;
++		}
++	}
++	if (n < 0 || fchmod(out, mode) != 0 || close(out) != 0)
++	{
++		unlink(dst);
++		return 0;
++	}
++	return 1;
++}
++
++/* Copy a file in a trusted (root-owned) directory, keeping a backup */
++int unrealircdctl_backup_file(const char *src, const char *dst)
++{
++	int in, ok;
++
++	in = open(src, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
++	if (in < 0)
++		return 0;
++	unlink(dst);
++	ok = unrealircdctl_copy_fd(in, dst, 0640, RPM_MAX_MODULE_SIZE);
++	close(in);
++	return ok;
++}
++
++/** Check that 'path' (already resolved, no symlinks) and every parent
++ * directory is owned by root and not writable by group/others, so nobody
++ * else can swap files or directories underneath us.
++ */
++int unrealircdctl_path_is_trusted(const char *path)
++{
++	char tmp[PATH_MAX], *p;
++	struct stat st;
++
++	if (strlcpy(tmp, path, sizeof(tmp)) >= sizeof(tmp) || tmp[0] != '/')
++		return 0;
++	p = tmp;
++	while (1)
++	{
++		char save;
++		char *next = strchr(p + 1, '/');
++
++		if (next)
++		{
++			save = *next;
++			*next = '\0';
++		}
++		if (lstat(tmp[0] ? tmp : "/", &st) != 0 || !S_ISDIR(st.st_mode) ||
++		    st.st_uid != 0 || (st.st_mode & (S_IWGRP | S_IWOTH)))
++		{
++			return 0;
++		}
++		if (!next)
++			break;
++		*next = save;
++		p = next;
++	}
++	return 1;
++}
++
++/* mkdir -p, new directories are root:unrealircd 0750 */
++int unrealircdctl_mkdir_p(const char *path, gid_t gid)
++{
++	char tmp[PATH_MAX], *p;
++
++	if (strlcpy(tmp, path, sizeof(tmp)) >= sizeof(tmp))
++		return 0;
++	for (p = tmp + 1; ; p++)
++	{
++		if (*p == '/' || *p == '\0')
++		{
++			char save = *p;
++			*p = '\0';
++			if (mkdir(tmp, 0750) == 0)
++			{
++				if (chown(tmp, 0, gid) != 0)
++					return 0;
++			} else if (errno != EEXIST) {
++				return 0;
++			}
++			*p = save;
++			if (!save)
++				break;
++		}
++	}
++	return 1;
++}
++
++void unrealircdctl_mkcert(int argc, char *argv[])
++{
++	char base[PATH_MAX], dir[PATH_MAX], realdir[PATH_MAX], name[PATH_MAX], cnf[PATH_MAX];
++	char key[PATH_MAX + 32], cert[PATH_MAX + 32], old[PATH_MAX + 40];
++	char tmpkey[PATH_MAX + 40], tmpcert[PATH_MAX + 40];
++	char *p;
++	int replaced = 0, fd;
++	uid_t ircd_uid;
++	gid_t ircd_gid;
++
++	unrealircdctl_require_root("mkcert");
++	unrealircdctl_lookup_user(&ircd_uid, &ircd_gid, NULL, 0);
++
++	snprintf(cnf, sizeof(cnf), "%s/tls/tls.cnf", CONFDIR);
++	if (argc > 2 && *argv[2])
++	{
++		/* Optional path prefix; normal path rules apply (relative to the current directory) */
++		if (*argv[2] == '/')
++			strlcpy(base, argv[2], sizeof(base));
++		else
++		{
++			char cwd[PATH_MAX];
++			if (!getcwd(cwd, sizeof(cwd)))
++			{
++				printf("ERROR: Could not determine current directory\n");
++				exit(1);
++			}
++			snprintf(base, sizeof(base), "%s/%s", cwd, argv[2]);
++		}
++	} else {
++		snprintf(base, sizeof(base), "%s/tls/server", CONFDIR);
++	}
++	strlcpy(dir, base, sizeof(dir));
++	p = strrchr(dir, '/');
++	if (!p || !p[1])
++	{
++		printf("ERROR: Invalid path prefix '%s'\n", base);
++		exit(1);
++	}
++	strlcpy(name, p + 1, sizeof(name));
++	if (p == dir)
++		strlcpy(dir, "/", sizeof(dir));
++	else
++		*p = '\0';
++
++	if (!file_exists(cnf))
++	{
++		printf("ERROR: Could not find the OpenSSL template %s\n", cnf);
++		exit(1);
++	}
++	if (!file_exists(dir) && !unrealircdctl_mkdir_p(dir, ircd_gid))
++	{
++		printf("ERROR: Could not create directory %s: %s\n", dir, strerror(errno));
++		exit(1);
++	}
++	/* Work in the fully resolved directory, which must not be modifiable by anyone but root */
++	if (!realpath(dir, realdir) || !unrealircdctl_path_is_trusted(realdir))
++	{
++		printf("ERROR: Refusing to write the key to %s: the directory and all its parents\n"
++		       "must be owned by root and not writable by group or others.\n", dir);
++		exit(1);
++	}
++	snprintf(key, sizeof(key), "%s/%s.key.pem", realdir, name);
++	snprintf(cert, sizeof(cert), "%s/%s.cert.pem", realdir, name);
++	snprintf(tmpkey, sizeof(tmpkey), "%s.new", key);
++	snprintf(tmpcert, sizeof(tmpcert), "%s.new", cert);
++
++	if (file_exists(cert) || file_exists(key))
++	{
++		printf("This command will replace your existing certificate and key.\n"
++		       "(in %s)\n", realdir);
++		if (!unrealircdctl_ask_yes("Do you wish to proceed?"))
++		{
++			printf("Aborted.\n");
++			exit(1);
++		}
++		replaced = 1;
++		/* Keep a backup of the previous certificate and key */
++		snprintf(old, sizeof(old), "%s.old", key);
++		if (file_exists(key) && !unrealircdctl_backup_file(key, old))
++			printf("WARNING: Could not back up %s\n", key);
++		snprintf(old, sizeof(old), "%s.old", cert);
++		if (file_exists(cert) && !unrealircdctl_backup_file(cert, old))
++			printf("WARNING: Could not back up %s\n", cert);
++	}
++
++	/* Make sure the private key is never group/world readable while generating */
++	umask(077);
++	/* Generate into new temporary files, the existing ones are only replaced on success */
++	unlink(tmpkey);
++	unlink(tmpcert);
++	if ((fd = open(tmpkey, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600)) < 0)
++	{
++		printf("ERROR: Could not create %s: %s\n", tmpkey, strerror(errno));
++		exit(1);
++	}
++	close(fd);
++	if ((fd = open(tmpcert, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600)) < 0)
++	{
++		printf("ERROR: Could not create %s: %s\n", tmpcert, strerror(errno));
++		unlink(tmpkey);
++		exit(1);
++	}
++	close(fd);
++
++	{
++		char *gen[] = { RPM_OPENSSL, "ecparam", "-out", tmpkey, "-name", "secp384r1", "-genkey", (char *) NULL };
++		char *req[] = { RPM_OPENSSL, "req", "-new", "-x509", "-key", tmpkey, "-config", cnf,
++		                "-days", "3650", "-sha256", "-out", tmpcert, (char *) NULL };
++
++		printf("Generating server key...\n");
++		if (unrealircdctl_run(gen, 0, RUN_TTY) != 0)
++		{
++			unlink(tmpkey);
++			unlink(tmpcert);
++			printf("ERROR: Generating the key failed, existing files were left untouched.\n");
++			exit(1);
++		}
++		printf("Generating self-signed certificate...\n");
++		if (unrealircdctl_run(req, 0, RUN_TTY) != 0)
++		{
++			unlink(tmpkey);
++			unlink(tmpcert);
++			printf("ERROR: Generating the certificate failed, existing files were left untouched.\n");
++			exit(1);
++		}
++	}
++
++	printf("Setting permissions on the certificate and key...\n");
++	if (lchown(tmpkey, 0, ircd_gid) != 0 || lchown(tmpcert, 0, ircd_gid) != 0 ||
++	    chmod(tmpkey, 0640) != 0 || chmod(tmpcert, 0640) != 0)
++	{
++		printf("WARNING: Could not set ownership root:%s mode 0640 on the new files.\n"
++		       "UnrealIRCd may be unable to read them.\n", RPM_USER);
++	}
++	if (rename(tmpkey, key) != 0)
++	{
++		printf("ERROR: Could not move the new key into place: %s\n", strerror(errno));
++		unlink(tmpkey);
++		unlink(tmpcert);
++		exit(1);
++	}
++	if (rename(tmpcert, cert) != 0)
++	{
++		printf("ERROR: Could not move the new certificate into place: %s\n", strerror(errno));
++		unlink(tmpcert);
++		/* Key and certificate must match: restore the previous key */
++		snprintf(old, sizeof(old), "%s.old", key);
++		if (replaced && file_exists(old) && unrealircdctl_backup_file(old, tmpkey) && rename(tmpkey, key) == 0)
++			printf("The previous key was restored.\n");
++		exit(1);
++	}
++
++	printf("\nA new self-signed certificate and key have been generated in %s\n", realdir);
++	if (replaced)
++		printf("Your previous certificate and key were backed up with a .old suffix.\n");
++	printf("Note: the SPKI fingerprint has changed. If other servers link to you and\n"
++	       "      verify a fingerprint, you need to update the link { } block on their side.\n"
++	       "If UnrealIRCd is currently running, load the new certificate with:\n"
++	       "  unrealircdctl reloadtls\n");
++	exit(0);
++}
++
++static int unrealircdctl_is_so(const char *name)
++{
++	size_t len = strlen(name);
++	return (len >= 4) && !strcmp(name + len - 3, ".so") && name[0] != '.';
++}
++
++/* Install the .so files compiled by the module manager into MODULESDIR/third.
++ * The module manager runs unprivileged and builds in BUILDDIR/src/modules/third,
++ * a directory owned by the unrealircd user (its parent is root-owned). Only
++ * root (us) may write to MODULESDIR. Every source file is opened without
++ * following symlinks and must be a regular file owned by the unrealircd user,
++ * with a single link and a sane size. Mirrors upstream 'make install'.
++ */
++int unrealircdctl_module_sync(uid_t ircd_uid)
++{
++	char dstdir[PATH_MAX], dst[PATH_MAX], tmp[PATH_MAX + 16];
++	int srcfd, dupfd, errors = 0;
++	DIR *d;
++	struct dirent *de;
++	struct stat st;
++
++	snprintf(dstdir, sizeof(dstdir), "%s/third", MODULESDIR);
++
++	srcfd = open(BUILDDIR "/src/modules/third", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
++	if (srcfd < 0 || fstat(srcfd, &st) != 0 || st.st_uid != ircd_uid || (st.st_mode & S_IWOTH))
++	{
++		fprintf(stderr, "ERROR: Module build directory %s/src/modules/third is missing or has unexpected ownership.\n", BUILDDIR);
++		if (srcfd >= 0)
++			close(srcfd);
++		return 0;
++	}
++
++	/* Remove modules that are no longer present (e.g. after uninstall) */
++	if ((d = opendir(dstdir)))
++	{
++		while ((de = readdir(d)))
++		{
++			if (!unrealircdctl_is_so(de->d_name))
++				continue;
++			if (fstatat(srcfd, de->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0 && errno == ENOENT)
++				unlinkat(dirfd(d), de->d_name, 0);
++		}
++		closedir(d);
++	}
++
++	dupfd = dup(srcfd);
++	if (dupfd < 0 || !(d = fdopendir(dupfd)))
++	{
++		if (dupfd >= 0)
++			close(dupfd);
++		close(srcfd);
++		return 0;
++	}
++	while ((de = readdir(d)))
++	{
++		int in;
++
++		if (!unrealircdctl_is_so(de->d_name))
++			continue;
++		in = openat(srcfd, de->d_name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
++		if (in < 0)
++		{
++			fprintf(stderr, "ERROR: Could not open %s: %s\n", de->d_name, strerror(errno));
++			errors++;
++			continue;
++		}
++		if (fstat(in, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != ircd_uid ||
++		    st.st_nlink != 1 || st.st_size > RPM_MAX_MODULE_SIZE)
++		{
++			fprintf(stderr, "ERROR: Refusing to install %s: not a regular file owned by '%s' "
++			                "with a single link and a sane size.\n", de->d_name, RPM_USER);
++			close(in);
++			errors++;
++			continue;
++		}
++		snprintf(dst, sizeof(dst), "%s/%s", dstdir, de->d_name);
++		snprintf(tmp, sizeof(tmp), "%s.rpmtmp", dst);
++		unlink(tmp);
++		if (!unrealircdctl_copy_fd(in, tmp, 0755, RPM_MAX_MODULE_SIZE) || rename(tmp, dst) != 0)
++		{
++			fprintf(stderr, "ERROR: Could not install %s to %s\n", de->d_name, dst);
++			unlink(tmp);
++			errors++;
++		}
++		close(in);
++	}
++	closedir(d);
++	close(srcfd);
++	return errors ? 0 : 1;
++}
++
++/* Print a file name from the unrealircd-owned build directory to root's
++ * terminal, replacing anything but plain characters (no escape sequences).
++ */
++static void unrealircdctl_print_name(FILE *f, const char *name)
++{
++	const char *p;
++
++	for (p = name; *p; p++)
++	{
++		int c = (unsigned char) *p;
++		int plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
++		            c == '.' || c == '_' || c == '-' || c == '+';
++		fputc(plain ? c : '?', f);
++	}
++}
++
++/* Upstream's 'compile-all' ignores compile errors and leaves the previous .so
++ * in place (which a new UnrealIRCd version refuses to load). Check that every
++ * third/<name>.c got a freshly built <name>.so. Returns the number of failures.
++ */
++static int unrealircdctl_check_compiled(uid_t ircd_uid, time_t since)
++{
++	char so[NAME_MAX + 8];
++	int dfd, failed = 0;
++	size_t len;
++	DIR *d;
++	struct dirent *de;
++	struct stat st;
++
++	dfd = open(BUILDDIR "/src/modules/third", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
++	if (dfd < 0 || !(d = fdopendir(dfd)))
++	{
++		if (dfd >= 0)
++			close(dfd);
++		fprintf(stderr, "ERROR: Could not read %s/src/modules/third\n", BUILDDIR);
++		return 1;
++	}
++	while ((de = readdir(d)))
++	{
++		len = strlen(de->d_name);
++		if (len < 3 || de->d_name[0] == '.' || strcmp(de->d_name + len - 2, ".c"))
++			continue;
++		memcpy(so, de->d_name, len - 2);
++		strcpy(so + len - 2, ".so");
++		if (fstatat(dirfd(d), so, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(st.st_mode) ||
++		    st.st_uid != ircd_uid || st.st_mtime < since)
++		{
++			fprintf(stderr, "ERROR: Module ");
++			unrealircdctl_print_name(stderr, so);
++			fprintf(stderr, " was not rebuilt (see the compile errors above)\n");
++			failed++;
++		}
++	}
++	closedir(d);
++	return failed;
++}
++
++void unrealircdctl_module(int argc, char *argv[])
++{
++	char **cmd;
++	int i, n, failed = 0;
++	int compile_all = (argc == 3 && !strcmp(argv[2], "compile-all"));
++	time_t since = time(NULL);
++	uid_t ircd_uid;
++	gid_t ircd_gid;
++
++	if (!file_exists(BUILDDIR "/Makefile"))
++	{
++		fprintf(stderr, "ERROR: The module manager requires the 'unrealircd-devel' package.\n"
++		                "Install it with: dnf install unrealircd-devel\n");
++		exit(1);
++	}
++	unrealircdctl_require_root("module");
++	unrealircdctl_lookup_user(&ircd_uid, &ircd_gid, NULL, 0);
++
++	/* unrealircd -m <args...> */
++	cmd = calloc(argc + 2, sizeof(char *));
++	if (!cmd)
++		exit(1);
++	cmd[0] = RPM_IRCD;
++	cmd[1] = "-m";
++	for (i = 2; i < argc; i++)
++		cmd[i] = argv[i];
++	cmd[argc] = NULL;
++
++	n = unrealircdctl_run(cmd, 1, RUN_PIPE);
++	free(cmd);
++	if (compile_all)
++		failed = unrealircdctl_check_compiled(ircd_uid, since);
++
++	if (!unrealircdctl_module_sync(ircd_uid))
++	{
++		fprintf(stderr, "ERROR: Installing compiled third party modules into %s/third failed.\n", MODULESDIR);
++		exit(1);
++	}
++	if (failed)
++	{
++		fprintf(stderr, "ERROR: %d third party module(s) failed to compile. Their previous build is still\n"
++		                "       installed, which UnrealIRCd refuses to load if it was built for another version.\n",
++		        failed);
++		exit(1);
++	}
++	exit(n == 0 ? 0 : 1);
++}
++
++void unrealircdctl_unavailable(int argc, char *argv[])
++{
++	if (!strcmp(argv[1], "backtrace"))
++		printf("ERROR: UnrealIRCd was installed as RPM package, use 'coredumpctl debug unrealircd' to obtain a backtrace instead!\n");
++	else if (!strcmp(argv[1], "hot-patch") || !strcmp(argv[1], "cold-patch"))
++		printf("ERROR: UnrealIRCd was installed as RPM package, thus %s is unavailable!\n"
++		       "NOTICE: Please run 'unrealircdctl upgrade' (or 'dnf upgrade unrealircd') to update UnrealIRCd properly!\n", argv[1]);
++
++	exit(1);
++}
++
+ int main(int argc, char *argv[])
+ {
+ #ifdef _WIN32
+@@ -259,6 +1219,12 @@
+ 	if (argc == 1)
+ 		unrealircdctl_usage(argv[0]);
+ 
++#ifndef _WIN32
++	if (strcmp(argv[1], "rehash") && strcmp(argv[1], "reloadtls") && strcmp(argv[1], "status") &&
++	    strcmp(argv[1], "module-status"))
++		alarm(0); /* downstream: commands below may run long or be interactive */
++#endif
++
+ 	if (!strcmp(argv[1], "rehash"))
+ 		unrealircdctl_rehash();
+ 	else if (!strcmp(argv[1], "reloadtls"))
+@@ -273,6 +1239,30 @@
+ 		unrealircdctl_gencloak(argc, argv);
+ 	else if (!strcmp(argv[1], "spkifp") || !strcmp(argv[1], "spki"))
+ 		unrealircdctl_spkifp(argc, argv);
++	else if (!strcmp(argv[1], "configtest"))
++		unrealircdctl_configtest();
++	else if (!strcmp(argv[1], "genlinkblock"))
++		unrealircdctl_genlinkblock();
++	else if (!strcmp(argv[1], "version"))
++		unrealircdctl_version();
++#ifndef _WIN32
++	else if (!strcmp(argv[1], "start"))
++		unrealircdctl_start();
++	else if (!strcmp(argv[1], "stop"))
++		unrealircdctl_stop();
++	else if (!strcmp(argv[1], "restart"))
++		unrealircdctl_restart();
++	else if (!strcmp(argv[1], "croncheck"))
++		unrealircdctl_croncheck();
++	else if (!strcmp(argv[1], "upgrade"))
++		unrealircdctl_upgrade(argc, argv);
++	else if (!strcmp(argv[1], "mkcert"))
++		unrealircdctl_mkcert(argc, argv);
++	else if (!strcmp(argv[1], "module"))
++		unrealircdctl_module(argc, argv);
++	else if (!strcmp(argv[1], "backtrace") || !strcmp(argv[1], "hot-patch") || !strcmp(argv[1], "cold-patch"))
++		unrealircdctl_unavailable(argc, argv);
++#endif
+ 	else
+ 		unrealircdctl_usage(argv[0]);
+ 	exit(0);

@@ -1,33 +1,38 @@
 %global sslcert %{_sysconfdir}/pki/%{name}/server.cert.pem
 %global sslkey  %{_sysconfdir}/pki/%{name}/server.key.pem
 
-%bcond_without  maxmind
-%global pcre2   10.44
+# Build with "--with fakelag" to enable FAKELAG_CONFIGURABLE (class::options::nofakelag).
+# Disabled by default, as upstream does: misuse can bring the whole IRCd down.
+%bcond_with     fakelag
+
+%global pcre2   10.49
+%global mmdir   %{_libdir}/%{name}-build
 
 Summary:        Open Source IRC server
 Name:           unrealircd
-Version:        6.1.10
-Release:        5%{?dist}
+Version:        6.2.8
+Release:        1%{?dist}
 # UnrealIRCd declares itself as GPL-2.0-or-later as it's the common denominator for
 # a GPL-1.0-or-later and GPL-2.0-or-later mixture, breakdown of other source codes:
 # BSD-3-Clause: include/mempool.h and src/mempool.c
-# ISC: src/openssl_hostname_validation.c
+# ISC: src/openssl_hostname_validation.c, include/mmdb.h and src/modules/mmdb.c
 # LicenseRef-Fedora-Public-Domain: include/crypt_blowfish.h and src/crypt_blowfish.c
 # MIT: include/openssl_hostname_validation.h
 License:        GPL-1.0-or-later AND GPL-2.0-or-later AND BSD-3-Clause AND ISC AND LicenseRef-Fedora-Public-Domain AND MIT
 URL:            https://www.unrealircd.org/
 Source0:        https://www.unrealircd.org/downloads/%{name}-%{version}.tar.gz
 Source1:        https://www.unrealircd.org/downloads/%{name}-%{version}.tar.gz.asc
-Source2:        gpgkey-1D2D2B03A0B68ED11D68A24BA7A21B0A108FF4A9.gpg
+# https://keys.openpgp.org/vks/v1/by-fingerprint/36E6F65706E36B0937280299101001DAF48BB56D
+Source2:        gpgkey-36E6F65706E36B0937280299101001DAF48BB56D.gpg
 Source3:        %{name}.service
 Source4:        %{name}.tmpfilesd
 Source5:        %{name}.sysusersd
 # Apply Fedora system-wide crypto policy
-Patch0:         unrealircd-6.0.6-crypto-policy.patch
-# Disable GeoIP to avoid dependency to legacy GeoIP
-Patch1:         unrealircd-6.1.8-geoip.patch
+Patch0:         unrealircd-6.2.8-crypto-policy.patch
+# Disable GeoIP by default (no automatic database downloads)
+Patch1:         unrealircd-6.2.8-geoip.patch
 # Same options like in unrealircd(ctl) shell script
-Patch2:         unrealircd-6.0.3-unrealircdctl.patch
+Patch2:         unrealircd-6.2.8-unrealircdctl.patch
 BuildRequires:  gnupg2
 BuildRequires:  gcc
 BuildRequires:  make
@@ -45,9 +50,28 @@ BuildRequires:  jansson-devel >= 2.0.0
 BuildRequires:  libcurl-devel
 BuildRequires:  libxcrypt-devel
 BuildRequires:  systemd-rpm-macros
+%if 0%{?rhel} == 8
+# Provides %%sysusers_create_compat on EL8
+BuildRequires:  epel-rpm-macros
+%endif
 Requires(post): %{_bindir}/openssl
+# curl-ca-bundle.crt symlink target
+Requires:       ca-certificates
 %{?systemd_requires}
+%if 0%{?rhel}
+# Fedora's rpm creates users from sysusers.d before installing files. EL10's
+# rpm 4.19 creates them too late (files fall back to root:root), so all EL
+# releases keep the compat %%pre.
 %{?sysusers_requires_compat}
+%endif
+# geoip_maxmind (libmaxminddb) was replaced by the built-in geoip_mmdb module;
+# upstream maps "loadmodule geoip_maxmind" and set::geoip-maxmind to it.
+# Can be dropped once no supported release ships unrealircd-maxmind (6.1.x).
+Obsoletes:      %{name}-maxmind < 6.2.0
+%if %{with fakelag}
+# Marker, so 'rpm -q --whatprovides' shows which build variant is installed
+Provides:       %{name}(fakelag-configurable) = %{version}-%{release}
+%endif
 
 %description
 UnrealIRCd is an Open Source IRC server based on the branch of IRCu called
@@ -57,22 +81,27 @@ IRCd with a strong focus on modularity, an advanced and highly configurable
 configuration file. Key features include SSL/TLS, cloaking, advanced anti-
 flood and anti-spam systems, swear filtering and module support.
 
-%if %{with maxmind}
-%package maxmind
-Summary:        GeoIP module using MaxMind databases for UnrealIRCd
-%if 0%{?fedora} || 0%{?rhel} >= 9
-BuildRequires:  libmaxminddb-devel >= 1.4.3
-%else
-BuildRequires:  libmaxminddb-devel >= 1.2.0
-%endif
+%package devel
+Summary:        Headers and build files for UnrealIRCd modules (module manager)
 Requires:       %{name}%{?_isa} = %{version}-%{release}
+Requires:       gcc
+Requires:       make
+Requires:       openssl-devel
+Requires:       c-ares-devel
+Requires:       libargon2-devel
+Requires:       libsodium-devel
+Requires:       jansson-devel
+Requires:       libcurl-devel
+%if 0%{?fedora} || 0%{?rhel} >= 9
+Requires:       pcre2-devel
+%endif
 
-%description maxmind
+%description devel
 UnrealIRCd is an Open Source IRC server with a strong focus on modularity.
 
-This package provides an UnrealIRCd module to support GeoIP using MaxMind's
-GeoIP2 C library and databases.
-%endif
+This package provides the headers and build files needed by the UnrealIRCd
+module manager, so that 'unrealircdctl module install third/<name>' can
+download, compile and install 3rd party modules.
 
 %prep
 %{gpgverify} --keyring='%{SOURCE2}' --signature='%{SOURCE1}' --data='%{SOURCE0}'
@@ -82,6 +111,12 @@ touch -c -r doc/conf/examples/example.conf{.crypto-policy,}
 %patch -P1 -p1 -b .geoip
 touch -c -r doc/conf/modules.default.conf{.geoip,}
 %patch -P2 -p1 -b .unrealircdctl
+
+%if %{with fakelag}
+# Allow class::options::nofakelag (see include/config.h for the warnings)
+sed -e 's|^//#undef FAKELAG_CONFIGURABLE$|#define FAKELAG_CONFIGURABLE|' -i include/config.h
+grep -q '^#define FAKELAG_CONFIGURABLE$' include/config.h
+%endif
 
 # Ensure the bundled PCRE2 tarball matches the version in this spec file
 ! tar tfz extras/pcre2.tar.gz | grep -E -m 1 -v '^pcre2-%{pcre2}/'
@@ -105,10 +140,6 @@ sed \
 export PKG_CONFIG_PATH="$BUNDLED%{_libdir}/pkgconfig"
 %endif
 
-# https://github.com/unrealircd/unrealircd/pull/183
-%if %{with maxmind} && 0%{?rhel} == 8
-sed -e 's|libmaxminddb >= 1.4.3|libmaxminddb >= 1.2.0|g' -i configure
-%endif
 
 # Mention new unrealircdctl tool rather than shell script
 for file in src/{conf,ircd,misc,modulemanager,proc_io_server,unrealircdctl}.c doc/conf/examples/*.conf; do
@@ -124,7 +155,6 @@ done
   --with-system-cares \
   --with-system-jansson \
   --enable-libcurl \
-  %{?with_maxmind:--enable-libmaxminddb=yes} \
   --with-bindir=%{_bindir} \
   --with-scriptdir=unused \
   --with-confdir=%{_sysconfdir}/%{name} \
@@ -138,7 +168,8 @@ done
   --with-controlfile=%{_rundir}/%{name}/%{name}.ctl \
   --with-permissions=0640 \
   --enable-dynamic-linking \
-  --with-privatelibdir=no
+  --with-privatelibdir=no \
+  --with-builddir=%{mmdir}
 %make_build
 
 %install
@@ -161,7 +192,9 @@ rm -f $RPM_BUILD_ROOT%{_bindir}/unrealircd-upgrade-script
 mkdir -p $RPM_BUILD_ROOT%{_sysconfdir}/pki/
 mv -f $RPM_BUILD_ROOT%{_sysconfdir}/{%{name}/tls,pki/%{name}}/
 ln -s ../pki/%{name}/ $RPM_BUILD_ROOT%{_sysconfdir}/%{name}/tls
-ln -sf ../tls/certs/ca-bundle.crt $RPM_BUILD_ROOT%{_sysconfdir}/pki/%{name}/curl-ca-bundle.crt
+# Canonical ca-certificates bundle; the legacy /etc/pki/tls/certs/ca-bundle.crt
+# is gone in newer Fedora releases
+ln -sf ../ca-trust/extracted/pem/tls-ca-bundle.pem $RPM_BUILD_ROOT%{_sysconfdir}/pki/%{name}/curl-ca-bundle.crt
 
 # Install systemd and tmpfiles files
 install -D -p -m 0644 %{SOURCE3} $RPM_BUILD_ROOT%{_unitdir}/%{name}.service
@@ -169,8 +202,33 @@ install -D -p -m 0644 %{SOURCE4} $RPM_BUILD_ROOT%{_tmpfilesdir}/%{name}.conf
 install -D -p -m 0644 %{SOURCE5} $RPM_BUILD_ROOT%{_sysusersdir}/%{name}.conf
 mkdir -p $RPM_BUILD_ROOT%{_rundir}/%{name}/
 
+# Module manager build tree; unrealircdctl runs the module manager as the
+# unrealircd user (it compiles into /var/lib/unrealircd-module-manager/third, a
+# directory owned by that user inside a root-owned parent) and then installs the
+# resulting .so files into the third/ directory below the module directory as root.
+MM=$RPM_BUILD_ROOT%{mmdir}
+MMTHIRD=%{_sharedstatedir}/%{name}-module-manager/third
+mkdir -p $MM/include $MM/src/modules $MM/doc/conf $RPM_BUILD_ROOT$MMTHIRD
+install -p -m 0644 include/*.h $MM/include/
+%if 0%{?rhel} == 8
+# Modules include pcre2.h; ship the header of the bundled (static) PCRE2
+install -p -m 0644 extras/pcre2%{_includedir}/pcre2.h $MM/include/
+%endif
+install -p -m 0644 doc/conf/modules.sources.list $MM/doc/conf/
+# Point at the installed tree, drop rpm-only -specs= flags, and disable the
+# upstream 'install' target (installing is done by unrealircdctl)
+sed -e "s|$PWD|%{mmdir}|g" -e 's|-specs=[^ ]*||g' -e 's|^install: all|upstream-install: all|' \
+  -e '/^Makefile: config.status/,/config.status$/d' Makefile > $MM/Makefile
+! grep -q "^Makefile:" $MM/Makefile
+printf '\ninstall:\n\t@true\n' >> $MM/Makefile
+sed -e "s|$PWD|%{mmdir}|g" -e 's|-specs=[^ ]*||g' src/Makefile > $MM/src/Makefile
+sed -e "s|$PWD|%{mmdir}|g" -e 's|-specs=[^ ]*||g' src/modules/third/Makefile > $RPM_BUILD_ROOT$MMTHIRD/Makefile
+ln -sr $RPM_BUILD_ROOT$MMTHIRD $MM/src/modules/third
+
+%if 0%{?rhel}
 %pre
 %sysusers_create_compat %{SOURCE5}
+%endif
 
 %post
 %systemd_post %{name}.service
@@ -190,20 +248,27 @@ if [ ! -f %{sslcert} ]; then
 
   %{_bindir}/openssl req -new -key %{sslkey} -x509 -sha256 -days 365 -set_serial $RANDOM -out %{sslcert} \
     -subj "/C=--/ST=SomeState/L=SomeCity/O=SomeOrganization/OU=SomeOrganizationalUnit/CN=${FQDN}/emailAddress=root@${FQDN}"
-  chmod 644 %{sslcert}
+  chown root:%{name} %{sslcert}
+  chmod 640 %{sslcert}
 fi
 
 %preun
 %systemd_preun %{name}.service
 
 %postun
-%systemd_postun_with_restart %{name}.service
+# No automatic restart on upgrade: a restart disconnects every user, and a new
+# version refuses 3rd party modules built for the old one until they are
+# rebuilt ('unrealircdctl upgrade' does that). Restart with 'unrealircdctl restart'.
+%systemd_postun %{name}.service
 
 %files
 %license LICENSE
 %doc doc/Authors doc/coding-guidelines doc/tao.of.irc
 %doc README.md doc/RELEASE-NOTES.md
 %dir %attr(0750,root,%{name}) %{_sysconfdir}/pki/%{name}/
+# Generated in %%post (or by 'unrealircdctl mkcert'), owned here so rpm -qf/-V know them
+%ghost %config(noreplace) %attr(0640,root,%{name}) %{sslkey}
+%ghost %config(noreplace) %attr(0640,root,%{name}) %{sslcert}
 %{_sysconfdir}/pki/%{name}/curl-ca-bundle.crt
 %dir %attr(0750,root,%{name}) %{_sysconfdir}/%{name}/
 %config(noreplace) %attr(0640,root,%{name}) %{_sysconfdir}/%{name}/*.conf
@@ -212,25 +277,57 @@ fi
 %dir %attr(0750,root,%{name}) %{_sysconfdir}/%{name}/help/
 %config(noreplace) %attr(0640,root,%{name}) %{_sysconfdir}/%{name}/help/*.conf
 %{_sysconfdir}/%{name}/tls
+%config(noreplace) %attr(0640,root,%{name}) %{_sysconfdir}/pki/%{name}/tls.cnf
 %{_unitdir}/%{name}.service
 %{_sysusersdir}/%{name}.conf
 %{_tmpfilesdir}/%{name}.conf
 %{_bindir}/%{name}
 %{_bindir}/unrealircdctl
 %{_libdir}/%{name}/
-%{?with_maxmind:%exclude %{_libdir}/%{name}/geoip_maxmind.so}
 %dir %attr(0750,%{name},%{name}) %{_localstatedir}/cache/%{name}/
 %dir %attr(0750,%{name},%{name}) %{_localstatedir}/lib/%{name}/
 %dir %attr(0750,%{name},%{name}) %{_localstatedir}/lib/%{name}/tmp/
 %dir %attr(0750,%{name},%{name}) %{_localstatedir}/log/%{name}/
 %dir %attr(0755,%{name},%{name}) %{_rundir}/%{name}/
 
-%if %{with maxmind}
-%files maxmind
-%{_libdir}/%{name}/geoip_maxmind.so
-%endif
+%files devel
+%{mmdir}/
+%dir %attr(0755,root,root) %{_sharedstatedir}/%{name}-module-manager/
+%dir %attr(0750,%{name},%{name}) %{_sharedstatedir}/%{name}-module-manager/third/
+# The unrealircd user owns the directory and may replace this file; that only
+# affects code that already runs as that user.
+%verify(not md5 size mtime) %attr(0644,root,root) %{_sharedstatedir}/%{name}-module-manager/third/Makefile
 
 %changelog
+* Sat Nov 28 2026 Terence Theijn <terence@theijn.nl> 6.2.8-1
+- Upgrade to 6.2.8 (#2379755), fixes CVE-2026-90668 (#2532934, #2532935)
+  and CVE-2026-114713 (#2569202, #2569203)
+- New upstream release signing key 36E6F65706E36B0937280299101001DAF48BB56D;
+  unlike the expired old key, Sequoia's sqv accepts it (needed for #2572248)
+- Rebase patches; bundled PCRE2 for EL8 is now 10.49
+- Keep the GeoIP modules disabled by default; @define $NO_DEFAULT_GEOIP stops
+  upstream from configuring downloads from geoip.unrealircd.org when an admin
+  loads geoip_mmdb (or geoip_maxmind, which 6.2 maps to it)
+- Obsolete -maxmind subpackage: upstream replaced geoip_maxmind with the
+  built-in geoip_mmdb (and maps the old module and config names to it)
+- unrealircdctl implements all upstream script commands: start, stop, restart
+  and croncheck via systemd, upgrade via dnf, mkcert and module; unprivileged
+  children are isolated from root's terminal and environment
+- Fix use-after-free and clear supplementary groups in the privilege drop
+- New -devel subpackage with the module manager build tree for 3rd party
+  modules; root only installs validated module files built by the
+  unrealircd user
+- 'unrealircdctl upgrade' rebuilds installed 3rd party modules when the
+  ircd was replaced; 'module compile-all' fails if a module did not compile
+- Package updates no longer restart a running UnrealIRCd (%%systemd_postun):
+  restarting disconnects all users and needs rebuilt 3rd party modules first
+- Optional "--with fakelag" build for FAKELAG_CONFIGURABLE (off by default)
+- Package tls.cnf; %%ghost the generated TLS key and certificate; new
+  installs create the certificate root:unrealircd 0640 like the key and
+  like 'unrealircdctl mkcert' does
+- curl-ca-bundle.crt links to the canonical ca-certificates bundle
+- sysusers compat macros only on EL; Fedora's rpm handles sysusers.d
+
 * Fri Jul 17 2026 Fedora Release Engineering <releng@fedoraproject.org> - 6.1.10-5
 - Rebuilt for https://fedoraproject.org/wiki/Fedora_45_Mass_Rebuild
 
